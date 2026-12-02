@@ -209,6 +209,8 @@ class MonitoringController extends Controller
 
         $archiveChecks = collect();
         $archiveChecksBySession = collect();
+        $archiveSessionChecks = collect();
+        $archiveSessions = collect();
         $editingCheck = null;
         if ($currentView === 'archivio') {
             $archiveQuery = MicrobiologicalCheck::query()
@@ -313,6 +315,15 @@ class MonitoringController extends Controller
                 ->whereIn('sampled_on', $archiveDates)
                 ->get()
                 ->groupBy(fn (MicrobiologicalCheck $check) => (string) $check->sampled_on);
+
+            $sessionIds = $archiveChecksBySession->flatten()->pluck('sampling_session_id')->filter()->unique();
+            $archiveSessions = SamplingSession::query()->whereIn('id', $sessionIds)->get()->keyBy('id');
+            $allSessionChecks = MicrobiologicalCheck::withTrashed()
+                ->whereIn('sampling_session_id', $sessionIds)
+                ->with(['section.departments', 'phaseStates'])
+                ->when($request->user()?->isAdmin(), fn ($query) => $query->with('phaseLogs.performedBy'))
+                ->orderBy('id')->get();
+            $archiveSessionChecks = $allSessionChecks->groupBy('sampling_session_id');
         }
 
         $editingCheckId = $request->query('edit_check');
@@ -512,6 +523,8 @@ class MonitoringController extends Controller
             'filteredSections' => $filteredSections,
             'archiveChecks' => $archiveChecks,
             'archiveChecksBySession' => $archiveChecksBySession,
+            'archiveSessionChecks' => $archiveSessionChecks,
+            'archiveSessions' => $archiveSessions,
             'archiveFrom' => $archiveFrom,
             'archiveTo' => $archiveTo,
             'archivePerPage' => $archivePerPage,
@@ -563,6 +576,14 @@ class MonitoringController extends Controller
         }
 
         $checkId = DB::transaction(function () use ($data, $pointCollection, $section, $userId, $isPhasedEnvironment, $samplingSessionId): int {
+            $this->lockAndEnsureSessionOpen($samplingSessionId);
+            $existingChecks = MicrobiologicalCheck::query()
+                ->where('sampling_session_id', $samplingSessionId)
+                ->where('monitoring_section_id', $section->id)
+                ->lockForUpdate()->get();
+            foreach ($existingChecks as $existingCheck) {
+                $this->ensureCheckIsOpen($existingCheck);
+            }
             $check = MicrobiologicalCheck::query()->create([
                 'monitoring_section_id' => $section->id,
                 'sampling_session_id' => $samplingSessionId,
@@ -625,11 +646,18 @@ class MonitoringController extends Controller
             ]);
         }
 
+        return DB::transaction(fn () => $this->saveSamplingSessionHeader($request, $session, $environment, $data));
+    }
+
+    private function saveSamplingSessionHeader(Request $request, string $session, string $environment, array $data): RedirectResponse
+    {
+        SamplingSession::query()->whereKey($session)->lockForUpdate()->first();
+        MicrobiologicalCheck::query()->where('sampling_session_id', $session)->lockForUpdate()->get();
         if ($this->samplingSessionHeaderIsLocked($session)) {
             return redirect()->back()->withErrors([
                 'sampling_session_id' => $environment === 'operatori'
                     ? 'L’intestazione non puo essere modificata dopo il salvataggio della fase di campionamento.'
-                    : 'L’intestazione non puo essere modificata dopo la firma del campionamento.',
+                    : 'L’intestazione non puo essere modificata dopo la firma del campionamento o la chiusura di una sezione.',
             ]);
         }
 
@@ -687,6 +715,9 @@ class MonitoringController extends Controller
     {
         if (! $request->user() || ! $request->user()->isOperatore()) {
             abort(403, 'Solo un operatore puo compilare il campionamento.');
+        }
+        if ($session->closed_at) {
+            throw ValidationException::withMessages(['check' => 'La sessione è chiusa: deve essere riaperta da un admin.']);
         }
 
         if ($this->sessionHasOnlyDeletedChecks($session->id)) {
@@ -808,6 +839,7 @@ class MonitoringController extends Controller
 
         $userId = (int) Auth::id();
         $firstCheckId = DB::transaction(function () use ($sections, $checksInput, $session, $phase, $request, $userId, $isReopening): int {
+            $this->lockAndEnsureSessionOpen($session->id);
             $firstCheckId = 0;
 
             foreach ($sections as $section) {
@@ -828,8 +860,12 @@ class MonitoringController extends Controller
                 $check = MicrobiologicalCheck::query()
                     ->where('sampling_session_id', $session->id)
                     ->where('monitoring_section_id', $section->id)
+                    ->lockForUpdate()
                     ->first();
 
+                if ($check) {
+                    $this->ensureCheckIsOpen($check);
+                }
                 $this->ensureProductionPhaseCanBeAccessed($data, $section, $check);
 
                 if (! $check) {
@@ -890,6 +926,17 @@ class MonitoringController extends Controller
         if ((int) $check->monitoring_section_id !== (int) $section->id) {
             abort(404, 'Campionamento non coerente con la sezione richiesta.');
         }
+
+        return DB::transaction(fn () => $this->updateOpenCheck($request, $section, $check));
+    }
+
+    private function updateOpenCheck(Request $request, MonitoringSection $section, MicrobiologicalCheck $check): RedirectResponse
+    {
+        if ($check->sampling_session_id) {
+            $this->lockAndEnsureSessionOpen($check->sampling_session_id);
+        }
+        $check = MicrobiologicalCheck::query()->whereKey($check->id)->lockForUpdate()->firstOrFail();
+        $this->ensureCheckIsOpen($check);
 
         $samplingSession = SamplingSession::query()->find($check->sampling_session_id);
         if ($samplingSession) {
@@ -984,6 +1031,10 @@ class MonitoringController extends Controller
     public function deleteCheck(Request $request, MicrobiologicalCheck $check): RedirectResponse
     {
         DB::transaction(function () use ($check, $request): void {
+            $session = null;
+            if ($check->sampling_session_id) {
+                $session = SamplingSession::query()->whereKey($check->sampling_session_id)->lockForUpdate()->firstOrFail();
+            }
             $checks = MicrobiologicalCheck::query()
                 ->when($check->sampling_session_id,
                     fn ($query) => $query->where('sampling_session_id', $check->sampling_session_id),
@@ -995,7 +1046,7 @@ class MonitoringController extends Controller
                 throw ValidationException::withMessages(['check' => 'La sessione è già stata eliminata.']);
             }
 
-            $hasSignature = $checks->contains(fn (MicrobiologicalCheck $sessionCheck) => $this->checkHasSignature($sessionCheck));
+            $hasSignature = $session?->closed_at || $checks->contains(fn (MicrobiologicalCheck $sessionCheck) => $this->checkHasSignature($sessionCheck));
             $data = $request->validate([
                 'deletion_reason' => [$hasSignature ? 'required' : 'nullable', 'string', 'max:1000'],
             ]);
@@ -1038,6 +1089,12 @@ class MonitoringController extends Controller
         }
 
         DB::transaction(function () use ($check, $request): void {
+            if ($check->sampling_session_id) {
+                $session = SamplingSession::query()->whereKey($check->sampling_session_id)->lockForUpdate()->firstOrFail();
+                if ($session->closed_at && $check->archivePhaseStatus(false)[0] !== 'waiting-responsible-signature') {
+                    throw ValidationException::withMessages(['check' => 'Riapri la sessione prima di ripristinare una sezione non completata.']);
+                }
+            }
             $check->restore();
             $check->update(['deleted_by_user_id' => null]);
             $check->phaseLogs()->create([
@@ -1060,6 +1117,9 @@ class MonitoringController extends Controller
         }
 
         DB::transaction(function () use ($check): void {
+            if ($check->sampling_session_id) {
+                SamplingSession::query()->whereKey($check->sampling_session_id)->lockForUpdate()->firstOrFail();
+            }
             $query = MicrobiologicalCheck::withTrashed()
                 ->when($check->sampling_session_id,
                     fn ($query) => $query->where('sampling_session_id', $check->sampling_session_id),
@@ -1083,21 +1143,34 @@ class MonitoringController extends Controller
             ->with('status', 'Sessione eliminata definitivamente, inclusi risultati, firme e tracciamenti.');
     }
 
-    /**
-     * Record the final responsible signature after the second reading.
-     */
     public function signResponsible(Request $request, MicrobiologicalCheck $check): RedirectResponse
     {
         if (! $request->user()?->isAdmin()) {
             abort(403, 'Solo un admin puo firmare il completamento del campionamento.');
         }
 
-        if ($check->trashed() || ! $this->isProductionPhaseSigned($check, 'reading_2')) {
-            return $this->redirectToArchive($check)
-                ->withErrors(['check' => 'La firma del responsabile richiede la seconda lettura firmata.']);
-        }
-
         DB::transaction(function () use ($check, $request): void {
+            if ($check->sampling_session_id) {
+                $session = SamplingSession::query()->whereKey($check->sampling_session_id)->lockForUpdate()->firstOrFail();
+                if ($session->closed_at) {
+                    throw ValidationException::withMessages(['check' => 'La sessione è già chiusa.']);
+                }
+                $checks = MicrobiologicalCheck::query()->where('sampling_session_id', $session->id)
+                    ->with(['phaseStates', 'section.departments'])->orderBy('id')->lockForUpdate()->get();
+                if ($checks->isEmpty() || $checks->contains(fn (MicrobiologicalCheck $item) => $item->archivePhaseStatus(false)[0] !== 'waiting-responsible-signature')) {
+                    throw ValidationException::withMessages(['check' => 'Tutte le sezioni della sessione devono essere pronte prima della chiusura.']);
+                }
+                $session->update(['closed_at' => now(), 'closed_by_user_id' => $request->user()->id]);
+                $checks->first()->phaseLogs()->create([
+                    'phase' => 'responsible', 'action' => 'saved_and_signed',
+                    'performed_by_user_id' => $request->user()->id, 'logged_at' => now(),
+                ]);
+                return;
+            }
+            $check = MicrobiologicalCheck::query()->whereKey($check->id)->lockForUpdate()->firstOrFail();
+            if ($check->archivePhaseStatus()[0] !== 'waiting-responsible-signature') {
+                throw ValidationException::withMessages(['check' => 'La sezione deve essere pronta e non già chiusa.']);
+            }
             $check->phaseStates()->updateOrCreate(
                 ['phase' => 'responsible'],
                 [
@@ -1117,7 +1190,51 @@ class MonitoringController extends Controller
         });
 
         return $this->redirectToArchive($check)
-            ->with('status', 'Campionamento firmato dal responsabile.');
+            ->with('status', 'Campionamento chiuso dal responsabile.');
+    }
+
+    public function reopenResponsible(Request $request, MicrobiologicalCheck $check): RedirectResponse
+    {
+        $data = $request->validate([
+            'reopening_reason' => ['required', 'string', 'max:1000'],
+        ]);
+
+        DB::transaction(function () use ($check, $request, $data): void {
+            if ($check->sampling_session_id) {
+                $session = SamplingSession::query()->whereKey($check->sampling_session_id)->lockForUpdate()->firstOrFail();
+                if (! $session->closed_at) {
+                    throw ValidationException::withMessages(['check' => 'La sessione non è chiusa.']);
+                }
+                $anchor = MicrobiologicalCheck::query()->where('sampling_session_id', $session->id)
+                    ->orderBy('id')->lockForUpdate()->firstOrFail();
+                $session->update(['closed_at' => null, 'closed_by_user_id' => null]);
+                $anchor->phaseLogs()->create([
+                    'phase' => 'responsible', 'action' => 'reopened',
+                    'reason' => trim($data['reopening_reason']),
+                    'performed_by_user_id' => $request->user()->id, 'logged_at' => now(),
+                ]);
+                return;
+            }
+            $check = MicrobiologicalCheck::query()->whereKey($check->id)->lockForUpdate()->firstOrFail();
+            $state = $check->phaseStates()->where('phase', 'responsible')->first();
+            if (! $check->phaseIsSigned('responsible')) {
+                throw ValidationException::withMessages(['check' => 'La sezione non è chiusa.']);
+            }
+            $state->update([
+                'reopened_by_user_id' => $request->user()->id,
+                'reopened_at' => now(),
+                'reopening_reason' => trim($data['reopening_reason']),
+            ]);
+            $check->phaseLogs()->create([
+                'phase' => 'responsible',
+                'action' => 'reopened',
+                'reason' => trim($data['reopening_reason']),
+                'performed_by_user_id' => $request->user()->id,
+                'logged_at' => now(),
+            ]);
+        });
+
+        return $this->redirectToArchive($check)->with('status', 'Campionamento riaperto.');
     }
 
     /**
@@ -1779,6 +1896,10 @@ class MonitoringController extends Controller
 
     private function samplingSessionHeaderIsLocked(string $sessionId): bool
     {
+        if (SamplingSession::query()->whereKey($sessionId)->whereNotNull('closed_at')->exists()) {
+            return true;
+        }
+
         if (SamplingSession::query()->whereKey($sessionId)->value('environment') === 'operatori') {
             return MicrobiologicalCheck::withTrashed()
                 ->where('sampling_session_id', $sessionId)
@@ -1824,6 +1945,21 @@ class MonitoringController extends Controller
     private function isProductionPhaseSigned(?MicrobiologicalCheck $check, string $phase): bool
     {
         return $check && filled($this->productionPhaseState($check, $phase)?->signed_by_user_id);
+    }
+
+    private function ensureCheckIsOpen(MicrobiologicalCheck $check): void
+    {
+        if (! $check->sampling_session_id && $check->phaseIsSigned('responsible')) {
+            throw ValidationException::withMessages(['check' => 'La sezione è chiusa: deve essere riaperta da un admin.']);
+        }
+    }
+
+    private function lockAndEnsureSessionOpen(string $sessionId): void
+    {
+        $session = SamplingSession::query()->whereKey($sessionId)->lockForUpdate()->firstOrFail();
+        if ($session->closed_at) {
+            throw ValidationException::withMessages(['check' => 'La sessione è chiusa: deve essere riaperta da un admin.']);
+        }
     }
 
     /**

@@ -54,6 +54,8 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
         ->name('monitoraggi.checks.delete');
     Route::post('/monitoraggi/checks/{check}/responsible-signature', [MonitoringController::class, 'signResponsible'])
         ->name('monitoraggi.checks.responsible-signature');
+    Route::post('/monitoraggi/checks/{check}/reopen', [MonitoringController::class, 'reopenResponsible'])
+        ->name('monitoraggi.checks.reopen');
     Route::patch('/monitoraggi/checks/{check}/restore', [MonitoringController::class, 'restoreCheck'])
         ->withTrashed()
         ->name('monitoraggi.checks.restore');

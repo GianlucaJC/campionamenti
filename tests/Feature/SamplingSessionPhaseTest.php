@@ -66,6 +66,7 @@ class SamplingSessionPhaseTest extends TestCase
         });
 
         (require database_path('migrations/2026_07_28_000023_create_microbiological_check_phase_states_table.php'))->up();
+        (require database_path('migrations/2026_12_02_000001_add_closure_to_sampling_sessions_table.php'))->up();
     }
 
     public function test_admin_can_configure_water_analyses_for_new_and_existing_points(): void
@@ -1233,7 +1234,7 @@ class SamplingSessionPhaseTest extends TestCase
             $this->assertCount(1, $links);
             $this->assertSame($editUrl, $links->item(0)->getAttribute('href'));
             $text = $cards->item(3 - $index)->textContent;
-            $this->assertStringContainsString($index === 0 ? 'Completo' : 'In attesa prima lettura', $text);
+            $this->assertStringContainsString($index === 0 ? 'In attesa di chiusura' : 'In attesa prima lettura', $text);
             $this->assertStringContainsString($index === 0 ? '1 punti compilati' : '0 punti compilati', $text);
             $this->assertStringContainsString(
                 $check->sampling_session_id ? 'ID sessione: '.$check->sampling_session_id : 'ID campionamento: '.$check->id,
@@ -1242,6 +1243,320 @@ class SamplingSessionPhaseTest extends TestCase
             $tags = $xpath->query('.//span[@class="archive-section-tag"]', $cards->item(3 - $index));
             $this->assertCount($check->sampling_session_id ? 2 : 1, $tags);
         }
+    }
+
+    public function test_admin_closes_and_reopens_phased_sections_with_audited_reason(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+
+        foreach (['produzione', 'clean_room', 'operatori'] as $environment) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'closure-'.$environment,
+                'name' => 'Reparto '.$environment,
+                'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'is_active' => true,
+            ]);
+            $section->departments()->create(['code' => 'dept-'.$environment, 'name' => 'Tipo', 'readings_count' => 3]);
+            $check = MicrobiologicalCheck::query()->create([
+                'monitoring_section_id' => $section->id,
+                'sampled_on' => '2026-09-29',
+                'created_by_user_id' => $operator->id,
+            ]);
+            foreach (['sampling', 'reading_1', 'reading_2'] as $phase) {
+                $check->phaseStates()->create(['phase' => $phase, 'signed_by_user_id' => $operator->id, 'signed_at' => now()]);
+            }
+
+            $sign = route('monitoraggi.checks.responsible-signature', $check);
+            $reopen = route('monitoraggi.checks.reopen', $check);
+            $this->actingAs($operator)->post($sign)->assertForbidden();
+            $this->post($reopen, ['reopening_reason' => 'Correzione'])->assertForbidden();
+            $this->actingAs($admin)->post($sign)->assertSessionHasErrors('check');
+            $check->phaseStates()->create(['phase' => 'reading_3', 'signed_by_user_id' => $operator->id, 'signed_at' => now()]);
+            $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => $environment]))
+                ->assertOk()->assertSee('In attesa di chiusura')->assertSee($sign);
+            $this->post($sign)->assertSessionHasNoErrors();
+            $this->post($sign)->assertSessionHasErrors('check');
+            $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => $environment]))
+                ->assertOk()->assertSee('Chiuso')->assertSee($reopen);
+            $this->post($reopen, ['reopening_reason' => '  '])->assertSessionHasErrors('reopening_reason');
+            $this->actingAs($operator)->patch(route('monitoraggi.checks.update', [$section, $check]), [])
+                ->assertSessionHasErrors('check');
+            $this->actingAs($admin)->post($reopen, ['reopening_reason' => 'Correzione risultati'])->assertSessionHasNoErrors();
+            $this->assertDatabaseHas('microbiological_check_phase_logs', [
+                'microbiological_check_id' => $check->id,
+                'phase' => 'responsible',
+                'action' => 'reopened',
+                'reason' => 'Correzione risultati',
+                'performed_by_user_id' => $admin->id,
+            ]);
+            $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => $environment]))
+                ->assertOk()->assertSee('In attesa di chiusura')->assertSee('Correzione risultati');
+            $this->post($reopen, ['reopening_reason' => 'Ancora'])->assertSessionHasErrors('check');
+            $this->post($sign)->assertSessionHasNoErrors();
+        }
+    }
+
+    public function test_water_closure_locks_section_and_shared_header_until_reopened(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'water-closure', 'name' => 'Acqua test', 'environment' => 'acque', 'is_active' => true,
+        ]);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'acque',
+            'header' => ['sampled_on' => '2026-09-29'], 'created_by_user_id' => $operator->id,
+        ]);
+        $check = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-09-29', 'created_by_user_id' => $operator->id,
+        ]);
+
+        $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque']))
+            ->assertOk()->assertSee('In attesa di chiusura');
+        $this->post(route('monitoraggi.checks.responsible-signature', $check))->assertSessionHasNoErrors();
+
+        $this->actingAs($operator)->get(route('monitoraggi.index', ['view' => 'nuovo', 'env' => 'acque', 'session' => $session->id]))
+            ->assertOk()->assertSee('Sezione chiusa: solo un admin puo riaprirla.');
+        $this->patch(route('monitoraggi.checks.update', [$section, $check]), [])->assertSessionHasErrors('check');
+        $this->post(route('monitoraggi.checks.store', $section), ['sampling_session_id' => $session->id, 'sampled_on' => '2026-09-29'])
+            ->assertSessionHasErrors('check');
+        $header = ['sampling_session_id' => $session->id, 'environment' => 'acque', 'sampled_on' => '2026-09-29'];
+        $this->put(route('monitoraggi.sessions.update', $session), $header)->assertSessionHasErrors('sampling_session_id');
+
+        $this->actingAs($admin)->post(route('monitoraggi.checks.reopen', $check), ['reopening_reason' => 'Verifica acqua'])
+            ->assertSessionHasNoErrors();
+        $this->actingAs($operator)->put(route('monitoraggi.sessions.update', $session), $header)->assertSessionHasNoErrors();
+    }
+
+    public function test_session_closure_is_unique_atomic_and_blocks_every_section(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'produzione',
+            'header' => ['sampled_on' => '2026-09-29'], 'created_by_user_id' => $operator->id,
+        ]);
+        $checks = [];
+        foreach (['a', 'b'] as $name) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'batch-'.$name, 'name' => 'Reparto '.$name,
+                'environment' => 'produzione', 'is_active' => true,
+            ]);
+            $section->departments()->create(['code' => 'batch-dept-'.$name, 'name' => 'Tipo', 'readings_count' => 1]);
+            $check = MicrobiologicalCheck::query()->create([
+                'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
+                'sampled_on' => '2026-09-29', 'created_by_user_id' => $operator->id,
+            ]);
+            foreach (['sampling', 'reading_1'] as $phase) {
+                $check->phaseStates()->create(['phase' => $phase, 'signed_by_user_id' => $operator->id, 'signed_at' => now()]);
+            }
+            $checks[] = $check;
+        }
+
+        $checks[1]->phaseStates()->where('phase', 'reading_1')->update(['reopened_at' => now()]);
+        $checks[1]->section->update(['is_active' => false]);
+        $response = $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'produzione']))->assertOk();
+        $response->assertSee('In attesa prima lettura')->assertDontSee('>Chiudi campionamento</button>', false);
+        $this->actingAs($admin)->post(route('monitoraggi.checks.responsible-signature', $checks[0]))
+            ->assertSessionHasErrors('check');
+        $this->assertNull($session->fresh()->closed_at);
+        $checks[1]->section->update(['is_active' => true]);
+        $checks[1]->phaseStates()->where('phase', 'reading_1')->update(['reopened_at' => null]);
+
+        $response = $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'produzione']))->assertOk();
+        $this->assertSame(1, substr_count($response->getContent(), '>Chiudi campionamento</button>'));
+        $this->post(route('monitoraggi.checks.responsible-signature', $checks[0]))->assertSessionHasNoErrors();
+        $this->assertSame($admin->id, $session->fresh()->closed_by_user_id);
+        $this->assertDatabaseCount('microbiological_check_phase_logs', 1);
+        $this->assertDatabaseMissing('microbiological_check_phase_states', ['phase' => 'responsible']);
+        $checks[1]->phaseLogs()->create([
+            'phase' => 'sampling', 'action' => 'saved',
+            'performed_by_user_id' => $operator->id, 'logged_at' => now(),
+        ]);
+        $response = $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'produzione']))->assertOk()->assertSee('Chiuso');
+        $this->assertSame(1, substr_count($response->getContent(), '>Riapri campionamento</button>'));
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        $panels = $xpath->query('//details[@class="archive-audit"]');
+        $this->assertCount(1, $panels);
+        $this->assertFalse($panels->item(0)->hasAttribute('open'));
+        $this->assertCount(1, $xpath->query('./summary/svg', $panels->item(0)));
+        $this->assertStringContainsString('Tracciamenti (2)', $panels->item(0)->textContent);
+        $this->assertCount(2, $xpath->query('.//section/h4', $panels->item(0)));
+        $this->post(route('monitoraggi.checks.responsible-signature', $checks[1]))->assertSessionHasErrors('check');
+
+        $this->actingAs($operator)->post(route('monitoraggi.sessions.phase.update', $session), [
+            'entry_phase' => 'sampling', 'reopen_phase' => '1', 'reopening_reason' => 'Correzione',
+            'checks' => [$checks[0]->monitoring_section_id => [], $checks[1]->monitoring_section_id => []],
+        ])->assertSessionHasErrors('check');
+        foreach ($checks as $check) {
+            $this->patch(route('monitoraggi.checks.update', [$check->section, $check]), [])->assertSessionHasErrors('check');
+        }
+        $newSection = MonitoringSection::query()->create([
+            'code' => 'batch-new', 'name' => 'Nuovo reparto', 'environment' => 'produzione', 'is_active' => true,
+        ]);
+        $this->post(route('monitoraggi.checks.store', $newSection), [
+            'sampling_session_id' => $session->id, 'sampled_on' => '2026-09-29',
+        ])->assertSessionHasErrors('check');
+        $this->actingAs($admin)->post(route('monitoraggi.checks.reopen', $checks[1]), ['reopening_reason' => 'Correzione'])
+            ->assertSessionHasNoErrors();
+        $this->assertNull($session->fresh()->closed_at);
+        $this->assertDatabaseHas('microbiological_check_phase_logs', [
+            'microbiological_check_id' => $checks[0]->id, 'phase' => 'responsible', 'action' => 'reopened', 'reason' => 'Correzione',
+        ]);
+        $this->actingAs($operator)->post(route('monitoraggi.sessions.phase.update', $session), [
+            'entry_phase' => 'sampling', 'reopen_phase' => '1', 'reopening_reason' => 'Correzione',
+            'checks' => [$checks[0]->monitoring_section_id => [], $checks[1]->monitoring_section_id => []],
+        ])->assertSessionHasNoErrors();
+    }
+
+    public function test_water_archive_groups_sections_by_session_and_closes_them_together(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+        $sessions = [];
+        $checks = [];
+        foreach (['a', 'b'] as $name) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'water-group-'.$name, 'name' => 'Acqua '.$name, 'environment' => 'acque', 'is_active' => true,
+            ]);
+            foreach ([0, 1] as $index) {
+                if (! isset($sessions[$index])) {
+                    $sessions[$index] = SamplingSession::query()->create([
+                        'id' => (string) Str::uuid(), 'environment' => 'acque',
+                        'header' => ['sampled_on' => '2026-09-29'], 'created_by_user_id' => $operator->id,
+                    ]);
+                }
+                $checks[$index][] = MicrobiologicalCheck::query()->create([
+                    'monitoring_section_id' => $section->id, 'sampling_session_id' => $sessions[$index]->id,
+                    'sampled_on' => '2026-09-29', 'created_by_user_id' => $operator->id,
+                ]);
+            }
+        }
+
+        $point = $checks[0][0]->section->samplingPoints()->create([
+            'title' => 'Punto acqua con descrizione estesa', 'sample_kind' => 'water',
+        ]);
+        $checks[0][0]->pointResults()->create([
+            'sampling_point_id' => $point->id, 'aerobic_plate_cfu' => 12,
+        ]);
+        $response = $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque']))->assertOk();
+        $document = new \DOMDocument;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            $document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+        $xpath = new \DOMXPath($document);
+        $panels = $xpath->query('//details[@class="archive-water-analyses"]');
+        $this->assertCount(1, $panels);
+        $this->assertFalse($panels->item(0)->hasAttribute('open'));
+        $this->assertCount(1, $xpath->query('./summary/svg', $panels->item(0)));
+        $this->assertStringContainsString('Visualizza analisi (1 punti)', $panels->item(0)->textContent);
+        $this->assertStringContainsString('Punto acqua con descrizione estesa', $panels->item(0)->textContent);
+        $this->assertSame('12', trim($xpath->query('.//tbody/tr/td[2]', $panels->item(0))->item(0)->textContent));
+        $this->assertSame(2, substr_count($response->getContent(), '>Chiudi campionamento</button>'));
+        $this->post(route('monitoraggi.checks.responsible-signature', $checks[0][1]))->assertSessionHasNoErrors();
+        $this->assertNotNull($sessions[0]->fresh()->closed_at);
+        $this->assertNull($sessions[1]->fresh()->closed_at);
+        $this->actingAs($operator)->patch(route('monitoraggi.checks.update', [$checks[0][0]->section, $checks[0][0]]), [])
+            ->assertSessionHasErrors('check');
+        $this->actingAs($admin)->post(route('monitoraggi.checks.reopen', $checks[0][0]), ['reopening_reason' => 'Controllo'])
+            ->assertSessionHasNoErrors();
+        $this->assertNull($sessions[0]->fresh()->closed_at);
+        $this->assertDatabaseCount('microbiological_check_phase_logs', 2);
+    }
+
+    public function test_migration_preserves_complete_closures_and_keeps_partial_sessions_open(): void
+    {
+        $migration = require database_path('migrations/2026_12_02_000001_add_closure_to_sampling_sessions_table.php');
+        $migration->down();
+        $admin = User::factory()->create(['role' => 'admin']);
+        $sessions = [];
+        $checks = [];
+        foreach (['partial', 'complete'] as $type) {
+            $sessions[$type] = SamplingSession::query()->create([
+                'id' => (string) Str::uuid(), 'environment' => 'acque',
+                'header' => ['sampled_on' => '2026-09-29'], 'created_by_user_id' => $admin->id,
+            ]);
+        }
+        foreach (['a', 'b'] as $name) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'migration-'.$name, 'name' => 'Acqua '.$name, 'environment' => 'acque', 'is_active' => true,
+            ]);
+            foreach ($sessions as $type => $session) {
+                $checks[$type][] = MicrobiologicalCheck::query()->create([
+                    'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
+                    'sampled_on' => '2026-09-29', 'created_by_user_id' => $admin->id,
+                ]);
+            }
+        }
+        $checks['partial'][0]->phaseStates()->create(['phase' => 'responsible', 'signed_by_user_id' => $admin->id, 'signed_at' => now()]);
+        foreach ($checks['complete'] as $check) {
+            $check->phaseStates()->create(['phase' => 'responsible', 'signed_by_user_id' => $admin->id, 'signed_at' => now()]);
+        }
+        $migration->up();
+        $this->assertSame($admin->id, $sessions['complete']->fresh()->closed_by_user_id);
+        $this->assertNotNull($sessions['complete']->fresh()->closed_at);
+        $this->assertNull($sessions['partial']->fresh()->closed_at);
+        $this->assertDatabaseCount('microbiological_check_phase_states', 3);
+        $this->assertDatabaseHas('microbiological_check_phase_logs', [
+            'microbiological_check_id' => $checks['partial'][0]->id,
+            'phase' => 'responsible',
+            'action' => 'partial_migration_open',
+            'performed_by_user_id' => null,
+        ]);
+        $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque']))
+            ->assertOk()->assertSee('sessione lasciata aperta durante la migrazione')->assertSee('In attesa di chiusura');
+        $this->actingAs(User::factory()->create(['role' => 'operatore']))
+            ->patch(route('monitoraggi.checks.update', [$checks['partial'][0]->section, $checks['partial'][0]]), [
+                'notes' => 'Correzione consentita',
+            ])->assertSessionHasNoErrors();
+        $this->assertSame('Correzione consentita', $checks['partial'][0]->fresh()->notes);
+        $this->actingAs($admin)->post(route('monitoraggi.checks.responsible-signature', $checks['partial'][0]))
+            ->assertSessionHasNoErrors();
+        $this->assertNotNull($sessions['partial']->fresh()->closed_at);
+        $this->assertDatabaseCount('microbiological_check_phase_states', 3);
+    }
+
+    public function test_restored_closed_session_keeps_audit_when_its_original_log_check_is_deleted(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'acque',
+            'header' => ['sampled_on' => '2026-09-29'], 'created_by_user_id' => $admin->id,
+        ]);
+        $checks = [];
+        foreach (['a', 'b'] as $name) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'restore-closure-'.$name, 'name' => 'Acqua '.$name, 'environment' => 'acque', 'is_active' => true,
+            ]);
+            $checks[] = MicrobiologicalCheck::query()->create([
+                'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
+                'sampled_on' => '2026-09-29', 'created_by_user_id' => $admin->id,
+            ]);
+        }
+        $this->actingAs($admin)->post(route('monitoraggi.checks.responsible-signature', $checks[0]))->assertSessionHasNoErrors();
+        $this->delete(route('monitoraggi.checks.delete', $checks[0]))->assertSessionHasErrors('deletion_reason');
+        $this->delete(route('monitoraggi.checks.delete', $checks[0]), ['deletion_reason' => 'Errore'])->assertSessionHasNoErrors();
+        $this->patch(route('monitoraggi.checks.restore', $checks[1]))->assertSessionHasNoErrors();
+        $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque']))
+            ->assertOk()->assertSee('Chiuso')->assertSee('Chiusura: salvata e firmata');
+        $this->post(route('monitoraggi.checks.reopen', $checks[1]), ['reopening_reason' => 'Correzione'])
+            ->assertSessionHasNoErrors();
+        $this->assertNull($session->fresh()->closed_at);
     }
 
     public function test_production_swab_reading_uses_growth_result_selection(): void

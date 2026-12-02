@@ -47,6 +47,11 @@ Nella vista admin `Anagrafiche operatori` si possono aggiungere ed eliminare div
 ## Archivio e audit
 
 - L'archivio mantiene la paginazione per data. In Produzione, Clean room e Operatori, ogni sessione della stessa data ha una scheda distinta con reparti, punti, stato delle firme e link di modifica propri.
+- La sessione e gialla, in attesa di chiusura, quando tutte le sezioni salvate hanno le fasi richieste firmate. Per le Acque ogni sezione salvata e pronta senza ulteriori controlli sui risultati.
+- L'admin chiude l'intera sessione con un'unica firma (verde) e puo riaprirla indicando una motivazione. Chiusura e riapertura sono tracciate; quando la sessione e chiusa nessuna sezione o intestazione puo essere modificata. I campionamenti storici senza sessione sono gestiti singolarmente.
+- La migrazione conserva le firme precedenti: una sessione firmata solo in parte rimane aperta e la conversione e registrata nei tracciamenti.
+- I tracciamenti sono raccolti in un pannello compatto, chiuso inizialmente, accessibile all'admin dal pulsante con icona `Tracciamenti`.
+- Nell'archivio Acque le tabelle dei risultati sono chiuse inizialmente e si aprono dal pulsante con icona `Visualizza analisi`.
 - I campionamenti storici senza identificativo di sessione sono mostrati separatamente, senza unirli ad altri campionamenti della stessa data.
 - L'admin puo eliminare logicamente un'intera sessione da `Gestione amministrativa`; se almeno una sezione e firmata la motivazione e obbligatoria.
 - Le eliminazioni logiche e i ripristini sono registrati in `microbiological_check_phase_logs`. Le sezioni eliminate si possono ripristinare dal filtro `Eliminati`.

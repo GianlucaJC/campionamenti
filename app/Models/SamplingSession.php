@@ -10,7 +10,7 @@ class SamplingSession extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['id', 'environment', 'sub_environment', 'header', 'created_by_user_id'];
+    protected $fillable = ['id', 'environment', 'sub_environment', 'header', 'created_by_user_id', 'closed_at', 'closed_by_user_id'];
 
-    protected $casts = ['header' => 'array'];
+    protected $casts = ['header' => 'array', 'closed_at' => 'datetime'];
 }

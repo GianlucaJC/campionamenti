@@ -764,6 +764,30 @@
         .archive-phase-status.waiting-responsible-signature { background: #b78b00; }
         .archive-phase-status.complete { background: #2f8f5f; }
 
+        .archive-audit, .archive-water-analyses { margin-top: 10px; }
+        .archive-audit > summary, .archive-water-analyses > summary {
+            display: inline-flex;
+            justify-content: flex-start;
+            gap: 8px;
+            font-size: 0.8rem;
+        }
+        .archive-audit > summary:focus-visible, .archive-water-analyses > summary:focus-visible {
+            outline: 2px solid currentColor;
+            outline-offset: 2px;
+        }
+        .archive-audit-content {
+            max-height: 280px;
+            overflow-y: auto;
+            margin-top: 8px;
+            padding: 10px;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            display: grid;
+            gap: 12px;
+        }
+        .archive-audit-content h4 { margin: 0 0 6px; font-size: 0.8rem; }
+        .archive-audit-entries { display: grid; gap: 4px; }
+
         .archive-edit-button {
             display: inline-block;
             border-radius: 8px;
@@ -819,6 +843,12 @@
 
         .archive-water-table {
             margin-top: 10px;
+        }
+
+        .archive-water-table th, .archive-water-table td { min-width: 100px; }
+        .archive-water-table th:first-child, .archive-water-table td:first-child {
+            min-width: 280px;
+            width: 280px;
         }
 
         .trend-grid {
@@ -1209,7 +1239,10 @@
             $entrySections = $currentEnvironment === 'operatori'
                 ? $operatorSections->where('id', $operatorSectionId)->values()
                 : $filteredSections;
-            $sessionPhaseHasEditableSections = $entrySections->contains(function ($section) use ($productionPhase, $sessionChecksBySection): bool {
+            $sessionPhaseHasEditableSections = $entrySections->contains(function ($section) use ($productionPhase, $sessionChecksBySection, $samplingSession): bool {
+                if ($samplingSession?->closed_at) {
+                    return false;
+                }
                 $maximumReadings = max(1, (int) $section->departments->max('readings_count'));
                 $readingNumber = preg_match('/^reading_([1-9][0-9]*)$/', $productionPhase, $matches)
                     ? (int) $matches[1]
@@ -1220,6 +1253,9 @@
                 }
 
                 $sectionCheck = $sessionChecksBySection->get($section->id);
+                if ($sectionCheck && ! $sectionCheck->sampling_session_id && $sectionCheck->phaseIsSigned('responsible')) {
+                    return false;
+                }
                 $phaseState = $sectionCheck?->phaseStates->firstWhere('phase', $productionPhase);
                 $phaseSigned = filled($phaseState?->signed_by_user_id);
                 $phaseLocked = $sectionCheck
@@ -1274,7 +1310,7 @@
                     </fieldset>
                 </form>
                 @if ($samplingSessionHeaderLocked)
-                    <p class="hint">Intestazione bloccata dopo la firma del campionamento.</p>
+                    <p class="hint">Intestazione bloccata dopo la firma del campionamento. Rimane bloccata anche quando la sessione è chiusa.</p>
                 @endif
             </article>
         @endif
@@ -1343,28 +1379,28 @@
                             </div>
 
                             @php
-                                $dateSessions = $currentEnvironment === 'acque'
-                                    ? collect([$dateChecks])
-                                    : ($currentEnvironment === 'operatori'
-                                        ? $dateChecks->groupBy('id')
-                                        : $dateChecks->groupBy(fn ($check) => $check->sampling_session_id ?: 'legacy-'.$check->id));
+                                $dateSessions = $dateChecks->groupBy(fn ($check) => $check->sampling_session_id ?: 'legacy-'.$check->id);
                             @endphp
                             @foreach ($dateSessions as $sessionChecks)
 
-                            @if ($currentEnvironment !== 'acque')
                                 @php
                                     $sessionCheck = $sessionChecks->first();
-                                    $isPhaseSigned = fn (string $phase) => $sessionChecks->every(
-                                        fn ($check) => filled($check->phaseStates->firstWhere('phase', $phase)?->signed_by_user_id)
-                                    );
-                                    $phaseStatus = ! $isPhaseSigned('sampling')
-                                        ? ['waiting-first-reading', 'In attesa prima lettura']
-                                        : (! $isPhaseSigned('reading_1')
-                                            ? ['waiting-first-reading', 'In attesa prima lettura']
-                                            : (! $isPhaseSigned('reading_2')
-                                                ? ['waiting-second-reading', 'In attesa seconda lettura']
-                                                : ['complete', 'Completo']));
+                                    $archiveSession = $sessionCheck->sampling_session_id ? $archiveSessions->get($sessionCheck->sampling_session_id) : null;
+                                    $closureChecks = $sessionCheck->sampling_session_id
+                                        ? $archiveSessionChecks->get($sessionCheck->sampling_session_id, collect())
+                                        : collect([$sessionCheck]);
+                                    $statusChecks = $closureChecks->filter(fn ($check) => $check->trashed() === $sessionCheck->trashed());
+                                    $statuses = $statusChecks->map(fn ($check) => $check->archivePhaseStatus(! $check->sampling_session_id));
+                                    $phaseStatus = $sessionCheck->sampling_session_id && ! $archiveSession
+                                        ? ['waiting-first-reading', 'Sessione non trovata']
+                                        : ($archiveSession?->closed_at
+                                        ? ['complete', 'Chiuso']
+                                        : ($statuses->first(fn ($status) => $status[0] === 'waiting-first-reading')
+                                        ?? $statuses->first(fn ($status) => $status[0] === 'waiting-second-reading')
+                                        ?? $statuses->first(fn ($status) => $status[0] === 'waiting-responsible-signature')
+                                        ?? ['complete', 'Chiuso']));
                                 @endphp
+                            @if ($currentEnvironment !== 'acque')
                                 <div class="archive-item archive-item-sampled" style="margin-top:8px;">
                                     <div class="archive-item-head">
                                         <strong>{{ $currentEnvironment === 'operatori'
@@ -1381,6 +1417,7 @@
                                             <span class="archive-section-tag">{{ $sectionCheck->section?->name ?? 'Sezione rimossa' }}: {{ $sectionCheck->point_results_count }} punti</span>
                                         @endforeach
                                     </div>
+                                    @include('monitoraggi.partials.archive-closure', ['check' => $sessionCheck])
                                     <span class="hint">Operatore: {{ $sessionCheck->operator_name ?: ($sessionCheck->author?->name ?: '-') }}</span>
                                     <span class="hint">Salvato il: {{ $sessionChecks->max('created_at')?->format('d-m-Y H:i') ?: '-' }}</span>
                                     @if (! $sessionCheck->trashed())
@@ -1395,25 +1432,19 @@
                                     @endif
                                 </div>
                             @else
+                            <div class="archive-item" style="margin-top:8px;">
+                                <div class="archive-item-head">
+                                    <strong>{{ $sessionCheck->sampling_session_id ? 'Sessione di campionamento' : 'Campionamento storico' }}</strong>
+                                    <span class="archive-phase-status {{ $phaseStatus[0] }}">{{ $phaseStatus[1] }}</span>
+                                </div>
+                                <span class="hint">{{ $sessionCheck->sampling_session_id ? 'ID sessione: '.$sessionCheck->sampling_session_id : 'ID campionamento: '.$sessionCheck->id }}</span>
+                                @include('monitoraggi.partials.archive-closure', ['check' => $sessionCheck])
                             <div class="archive-section-tags">
                                 @foreach ($sessionChecks as $sessionCheck)
                                     <span class="archive-section-tag">{{ $sessionCheck->section?->name ?? 'Sezione rimossa' }}: {{ $sessionCheck->point_results_count }} punti</span>
                                 @endforeach
                             </div>
                             @foreach ($sessionChecks as $check)
-                                @php
-                                    $phaseStates = $check->phaseStates->keyBy('phase');
-                                    $isPhaseSigned = fn (string $phase) => filled($phaseStates->get($phase)?->signed_by_user_id);
-                                    $phaseStatus = ! $isPhaseSigned('sampling')
-                                        ? ['waiting-first-reading', 'In attesa prima lettura']
-                                        : (! $isPhaseSigned('reading_1')
-                                            ? ['waiting-first-reading', 'In attesa prima lettura']
-                                            : (! $isPhaseSigned('reading_2')
-                                                ? ['waiting-second-reading', 'In attesa seconda lettura']
-                                                : (! $isPhaseSigned('responsible')
-                                                    ? ['waiting-responsible-signature', 'In attesa di firma responsabile']
-                                                    : ['complete', 'Completo'])));
-                                @endphp
                                 <div class="archive-item archive-item-sampled" style="margin-top:8px;">
                                     <div class="archive-item-head">
                                         <strong>
@@ -1426,9 +1457,6 @@
                                             @endif
                                         </strong>
                                         <span class="badge">{{ $check->point_results_count }} punti compilati</span>
-                                        @if (in_array($currentEnvironment, ['produzione', 'clean_room', 'operatori'], true))
-                                            <span class="archive-phase-status {{ $phaseStatus[0] }}">{{ $phaseStatus[1] }}</span>
-                                        @endif
                                     </div>
                                     @if ($check->trashed())
                                         <span class="badge soft">Eliminato</span>
@@ -1445,14 +1473,6 @@
                                         <a class="archive-edit-button" href="{{ route('monitoraggi.index', array_filter(['view' => 'nuovo', 'env' => $currentEnvironment, 'sub' => $currentSubEnvironment, 'edit_check' => $check->id])) }}">Apri in modifica</a>
                                     @endif
 
-                                    <div class="actions" style="margin-top:8px;">
-                                        @if (auth()->user()?->isAdmin() && ! $check->trashed() && $phaseStatus[0] === 'waiting-responsible-signature')
-                                            <form action="{{ route('monitoraggi.checks.responsible-signature', $check) }}" method="POST">
-                                                @csrf
-                                                <button type="submit" class="btn-small">Firma responsabile</button>
-                                            </form>
-                                        @endif
-                                    </div>
                                     @include('monitoraggi.partials.archive-check-actions', ['check' => $check, 'showSectionName' => false])
 
                                     @if ($currentEnvironment === 'acque')
@@ -1469,6 +1489,13 @@
                                         </div>
 
                                         @if ($check->pointResults->isNotEmpty())
+                                            <details class="archive-water-analyses">
+                                                <summary class="btn-small soft-btn">
+                                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false">
+                                                        <path d="M9 3h6M10 3v6L5 18a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M8 15h8"/>
+                                                    </svg>
+                                                    <span>Visualizza analisi ({{ $check->pointResults->count() }} punti)</span>
+                                                </summary>
                                             <div class="table-scroll archive-water-table">
                                                 <table>
                                                     <thead>
@@ -1521,23 +1548,13 @@
                                                     </tbody>
                                                 </table>
                                             </div>
+                                            </details>
                                         @endif
                                     @endif
 
-                                    @if (auth()->user()?->isAdmin() && $check->phaseLogs->isNotEmpty())
-                                        <details style="margin-top: 10px;">
-                                            <summary class="hint">Tracciamenti fasi ({{ $check->phaseLogs->count() }})</summary>
-                                            <div style="display: grid; gap: 6px; margin-top: 8px;">
-                                                @foreach ($check->phaseLogs as $phaseLog)
-                                                    <span class="hint">
-                                                        {{ $phaseLog->phase === 'archive' ? 'Archivio' : ($productionPhases[$phaseLog->phase] ?? $phaseLog->phase) }}: {{ $phaseLog->action === 'saved_and_signed' ? 'salvata e firmata' : ($phaseLog->action === 'reopened' ? 'riaperta' : ($phaseLog->action === 'soft_deleted' ? 'eliminata' : ($phaseLog->action === 'restored' ? 'ripristinata' : 'salvata'))) }} da {{ $phaseLog->performedBy?->name ?: ('Utente #' . $phaseLog->performed_by_user_id) }} il {{ $phaseLog->logged_at?->format('d-m-Y H:i') ?: '-' }}@if (in_array($phaseLog->action, ['reopened', 'soft_deleted'], true) && $phaseLog->reason) - Motivazione: {{ $phaseLog->reason }}@endif
-                                                    </span>
-                                                @endforeach
-                                            </div>
-                                        </details>
-                                    @endif
                                 </div>
                             @endforeach
+                            </div>
                             @endif
                             @endforeach
                         </div>
@@ -1930,18 +1947,20 @@
                         ))->filter(fn ($points) => $points->isNotEmpty());
                     }
                     $phaseStates = $sectionCheck ? $sectionCheck->phaseStates->keyBy('phase') : collect();
+                    $checkClosed = $samplingSession?->closed_at
+                        || ($sectionCheck && ! $sectionCheck->sampling_session_id && $sectionCheck->phaseIsSigned('responsible'));
                     $activePhaseState = $phaseStates->get($productionPhase);
                     $phaseSignerId = $activePhaseState?->signed_by_user_id;
                     $phaseReopenedAt = $activePhaseState?->reopened_at;
                     $phaseSigned = filled($phaseSignerId);
-                    $productionPhaseReopenable = $isEditingSection && $phaseSigned && ! filled($phaseReopenedAt) && (int) $phaseSignerId === (int) auth()->id();
+                    $productionPhaseReopenable = ! $checkClosed && $isEditingSection && $phaseSigned && ! filled($phaseReopenedAt) && (int) $phaseSignerId === (int) auth()->id();
                     $phaseSignerInitials = $activePhaseState?->signer?->name
                         ? collect(preg_split('/\s+/', trim($activePhaseState->signer->name)))
                             ->filter()
                             ->map(fn (string $namePart) => strtoupper(substr($namePart, 0, 1)))
                             ->join('')
                         : null;
-                    $productionPhaseLocked = $isEditingSection && $phaseSigned && (! filled($phaseReopenedAt) || (int) $phaseSignerId !== (int) auth()->id());
+                    $productionPhaseLocked = $checkClosed || ($isEditingSection && $phaseSigned && (! filled($phaseReopenedAt) || (int) $phaseSignerId !== (int) auth()->id()));
                     $isOperatorSectionPicker = $currentView === 'nuovo' && $currentEnvironment === 'operatori' && auth()->user()?->isOperatore();
                 @endphp
                 @if ($isOperatorSectionPicker)
@@ -2212,6 +2231,7 @@
 
                                 <input type="hidden" name="entry_phase" value="{{ $productionPhase }}">
 
+                                <fieldset @disabled($checkClosed) style="display: contents;">
                                 <div class="meta-grid">
                                     <div class="field">
                                         <label for="sampled_on_{{ $section->id }}">Data prelievo / inizio incubazione</label>
@@ -2320,8 +2340,9 @@
                                 </div>
 
                                 @if ($productionPhaseLocked)
-                                    <p class="hint" style="margin-top: 12px;">Questa fase e firmata e bloccata.{{ $productionPhaseReopenable ? ' Usa il comando di riapertura in alto.' : " Solo l'operatore che l'ha firmata puo riaprirla." }}</p>
+                                    <p class="hint" style="margin-top: 12px;">{{ $checkClosed ? 'Sezione chiusa: solo un admin puo riaprirla.' : ($productionPhaseReopenable ? 'Fase firmata e bloccata. Usa il comando di riapertura in alto.' : "Fase firmata e bloccata. Solo l'operatore che l'ha firmata puo riaprirla.") }}</p>
                                 @endif
+                                </fieldset>
 
                             </form>
                         @elseif (auth()->user()?->isOperatore() && $currentView === 'nuovo')
@@ -2333,6 +2354,7 @@
 
                                 <input type="hidden" name="sampling_session_id" value="{{ $isEditingSection ? $sectionCheck->sampling_session_id : $samplingSessionId }}">
 
+                                <fieldset @disabled($checkClosed) style="display: contents;">
                                 @if (in_array($currentEnvironment, ['produzione', 'operatori'], true))
                                     <input type="hidden" name="entry_phase" value="{{ $productionPhase }}">
                                 @endif
@@ -2797,7 +2819,7 @@
                                 @endif
 
                                 @if (in_array($currentEnvironment, ['produzione', 'operatori'], true) && $productionPhaseLocked)
-                                    <p class="hint" style="margin-top: 12px;">Questa fase e firmata e bloccata.{{ $productionPhaseReopenable ? ' Usa il comando di riapertura in alto.' : " Solo l'operatore che l'ha firmata puo riaprirla." }}</p>
+                                    <p class="hint" style="margin-top: 12px;">{{ $checkClosed ? 'Sezione chiusa: solo un admin puo riaprirla.' : ($productionPhaseReopenable ? 'Fase firmata e bloccata. Usa il comando di riapertura in alto.' : "Fase firmata e bloccata. Solo l'operatore che l'ha firmata puo riaprirla.") }}</p>
                                 @endif
 
                                 @if ($phaseSignerInitials)
@@ -2809,6 +2831,10 @@
                                         <p class="hint">Salvataggio puntuale per singola sezione.</p>
                                         <button type="submit">{{ $isEditingSection ? 'Aggiorna sezione' : 'Salva sezione' }}</button>
                                     </div>
+                                @endif
+                                </fieldset>
+                                @if ($checkClosed && $currentEnvironment === 'acque')
+                                    <p class="hint">Sezione chiusa: solo un admin puo riaprirla.</p>
                                 @endif
                             </form>
                             @if ($isOperatorSectionPicker && $samplingSession && $sectionSupportsProductionPhase)

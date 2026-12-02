@@ -131,6 +131,38 @@ class MicrobiologicalCheck extends Model
         return $this->hasMany(MicrobiologicalCheckPhaseState::class);
     }
 
+    public function phaseIsSigned(string $phase): bool
+    {
+        $state = $this->phaseStates->firstWhere('phase', $phase);
+
+        return $state && (filled($state->signed_at) || filled($state->signed_by_user_id))
+            && ! filled($state->reopened_at);
+    }
+
+    public function archivePhaseStatus(bool $includeClosure = true): array
+    {
+        if ($includeClosure && $this->phaseIsSigned('responsible')) {
+            return ['complete', 'Chiuso'];
+        }
+
+        if ($this->section?->environment === 'acque') {
+            return ['waiting-responsible-signature', 'In attesa di chiusura'];
+        }
+
+        if (! $this->phaseIsSigned('sampling') || ! $this->phaseIsSigned('reading_1')) {
+            return ['waiting-first-reading', 'In attesa prima lettura'];
+        }
+
+        $maximumReadings = max(1, (int) $this->section?->departments->max('readings_count'));
+        for ($number = 2; $number <= $maximumReadings; $number++) {
+            if (! $this->phaseIsSigned("reading_{$number}")) {
+                return ['waiting-second-reading', $number === 2 ? 'In attesa seconda lettura' : "In attesa lettura {$number}"];
+            }
+        }
+
+        return ['waiting-responsible-signature', 'In attesa di chiusura'];
+    }
+
     public function hasSignature(): bool
     {
         $phaseStates = $this->relationLoaded('phaseStates')
