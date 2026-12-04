@@ -13,7 +13,10 @@ use App\Models\SamplingOperator;
 use App\Models\SamplingSession;
 use App\Models\SamplingUniform;
 use Carbon\Carbon;
+use Dompdf\Dompdf;
+use Dompdf\Options;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Response;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
@@ -544,6 +547,59 @@ class MonitoringController extends Controller
             'trendSeries' => $trendSeries,
             'samplingOperators' => $samplingOperators,
             'samplingUniforms' => $samplingUniforms,
+        ]);
+    }
+
+    public function downloadProductionSessionPdf(Request $request, SamplingSession $session): Response
+    {
+        abort_unless($session->environment === 'produzione', 404);
+
+        $sectionId = $request->query('section');
+        abort_unless(
+            is_scalar($sectionId)
+                && filter_var((string) $sectionId, FILTER_VALIDATE_INT) !== false
+                && (int) $sectionId > 0,
+            404
+        );
+
+        $checks = MicrobiologicalCheck::query()
+            ->where('sampling_session_id', $session->id)
+            ->where('monitoring_section_id', (int) $sectionId)
+            ->whereHas('section', fn ($query) => $query
+                ->where('is_active', true)
+                ->where(function ($environmentQuery): void {
+                    $environmentQuery
+                        ->where('environment', 'produzione')
+                        ->orWhereNull('environment');
+                }))
+            ->with([
+                'section.departments',
+                'pointResults.point.department',
+                'pointResults.readings',
+            ])
+            ->orderBy('monitoring_section_id')
+            ->get();
+
+        abort_if($checks->isEmpty(), 404);
+
+        $section = $checks->first()->section;
+        $options = new Options;
+        $options->set('defaultFont', 'Times-Roman');
+        $dompdf = new Dompdf($options);
+        $dompdf->loadHtml(view('monitoraggi.pdf.production-session', [
+            'session' => $session,
+            'checks' => $checks,
+            'section' => $section,
+        ])->render(), 'UTF-8');
+        $dompdf->setPaper('A4', 'portrait');
+        $dompdf->render();
+
+        $font = $dompdf->getFontMetrics()->getFont('Times-Roman', 'normal');
+        $dompdf->getCanvas()->page_text(422, 52, 'Pag {PAGE_NUM} di {PAGE_COUNT}', $font, 8, [0, 0, 0]);
+
+        return response($dompdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="monitoraggio-'.Str::slug($section->name).'-'.Carbon::parse(data_get($session->header, 'sampled_on', now()))->format('Y-m-d').'.pdf"',
         ]);
     }
 

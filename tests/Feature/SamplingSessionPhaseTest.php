@@ -1245,6 +1245,100 @@ class SamplingSessionPhaseTest extends TestCase
         }
     }
 
+    public function test_production_session_pdf_is_downloadable_from_archive_and_scoped_to_production(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'reparto_piastre',
+            'name' => 'Reparto Piastre',
+            'environment' => 'produzione',
+            'is_active' => true,
+        ]);
+        $department = $section->departments()->create([
+            'code' => 'laminar',
+            'name' => 'Laminar flow',
+            'readings_count' => 2,
+        ]);
+        $point = $section->samplingPoints()->create([
+            'legacy_code' => '1',
+            'title' => 'Laminar flow: Macchina piastre MP02 Modulo 01A',
+            'monitoring_department_id' => $department->id,
+            'sample_kind' => 'air_active',
+            'is_active' => true,
+        ]);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(),
+            'environment' => 'produzione',
+            'header' => [
+                'sampled_on' => '2026-11-24',
+                'operator_name' => 'Operatore prova',
+                'cq_operator_name' => 'CQ prova',
+                'media_lot' => 'LOT-123',
+            ],
+            'created_by_user_id' => $operator->id,
+        ]);
+        $check = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $section->id,
+            'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-11-24',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $otherSection = MonitoringSection::query()->create([
+            'code' => 'reparto-slide',
+            'name' => 'Reparto Slide',
+            'environment' => 'produzione',
+            'is_active' => true,
+        ]);
+        MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $otherSection->id,
+            'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-11-24',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $result = $check->pointResults()->create([
+            'sampling_point_id' => $point->id,
+            'sampled_at' => '09:15',
+            'is_operational' => false,
+        ]);
+        $result->readings()->createMany([
+            ['reading_number' => 1, 'cfu_count' => 2],
+            ['reading_number' => 2, 'cfu_count' => 3],
+        ]);
+
+        $archiveResponse = $this->actingAs($operator)
+            ->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'produzione']))
+            ->assertOk()
+            ->assertSee(route('monitoraggi.sessions.production-pdf', $session), false)
+            ->assertSee('data-production-pdf-dialog', false)
+            ->assertSee('name="section"', false)
+            ->assertSee('Scarica PDF');
+        $this->assertStringContainsString('Reparto Piastre', $archiveResponse->getContent());
+        $this->assertStringContainsString('Reparto Slide', $archiveResponse->getContent());
+
+        $this->get(route('monitoraggi.sessions.production-pdf', [
+            'session' => $session->id,
+            'section' => $section->id,
+        ]))
+            ->assertOk()
+            ->assertHeader('content-type', 'application/pdf')
+            ->assertHeader('content-disposition', 'attachment; filename="monitoraggio-reparto-piastre-2026-11-24.pdf"')
+            ->assertSee('%PDF-', false);
+
+        $this->get(route('monitoraggi.sessions.production-pdf', [
+            'session' => $session->id,
+            'section' => 99999,
+        ]))->assertNotFound();
+
+        $waterSession = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(),
+            'environment' => 'acque',
+            'header' => ['sampled_on' => '2026-11-24'],
+            'created_by_user_id' => $operator->id,
+        ]);
+        $this->get(route('monitoraggi.sessions.production-pdf', $waterSession))
+            ->assertNotFound();
+    }
+
     public function test_admin_closes_and_reopens_phased_sections_with_audited_reason(): void
     {
         $operator = User::factory()->create(['role' => 'operatore']);

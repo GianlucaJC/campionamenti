@@ -28,6 +28,8 @@ Route::post('/logout', [LoginController::class, 'logout'])
 // Accessibile da admin e operatore (sola lettura dashboard)
 Route::middleware(['auth', 'role:admin,operatore'])->group(function () {
     Route::get('/', [MonitoringController::class, 'index'])->name('monitoraggi.index');
+    Route::get('/monitoraggi/sessions/{session}/production-pdf', [MonitoringController::class, 'downloadProductionSessionPdf'])
+        ->name('monitoraggi.sessions.production-pdf');
 });
 
 // Accessibile solo da operatore (inserimento campionamento)
