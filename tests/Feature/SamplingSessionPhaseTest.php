@@ -11,6 +11,7 @@ use App\Models\SamplingUniform;
 use App\Models\User;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -55,6 +56,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_11_12_000001_add_image_path_to_monitoring_sections_table',
             '2026_11_19_000001_add_water_analyses_to_sampling_points_table',
             '2026_11_19_000002_add_water_analysis_results_to_check_points_table',
+            '2026_12_10_000001_create_production_pdf_revisions_table',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
@@ -1243,6 +1245,90 @@ class SamplingSessionPhaseTest extends TestCase
             $tags = $xpath->query('.//span[@class="archive-section-tag"]', $cards->item(3 - $index));
             $this->assertCount($check->sampling_session_id ? 2 : 1, $tags);
         }
+    }
+
+    public function test_admin_archives_immutable_blank_production_pdf_revisions(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'pdf-template',
+            'name' => 'Reparto produzione',
+            'environment' => 'produzione',
+            'is_active' => true,
+        ]);
+        $point = $section->samplingPoints()->create([
+            'legacy_code' => '1',
+            'title' => 'Punto originale',
+            'sample_kind' => 'air_active',
+        ]);
+        $section->samplingPoints()->create([
+            'legacy_code' => '2',
+            'title' => 'Punto disattivato',
+            'sample_kind' => 'surface_contact',
+            'is_active' => false,
+        ]);
+        $otherSection = MonitoringSection::query()->create([
+            'code' => 'pdf-water',
+            'name' => 'Acqua',
+            'environment' => 'acque',
+            'is_active' => true,
+        ]);
+        $otherSection->samplingPoints()->create(['title' => 'Punto acqua', 'sample_kind' => 'water']);
+
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(),
+            'environment' => 'produzione',
+            'header' => ['sampled_on' => '2026-11-24', 'media_lot' => 'LOTTO-RISERVATO'],
+            'created_by_user_id' => $operator->id,
+        ]);
+        MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $section->id,
+            'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-11-24',
+            'created_by_user_id' => $operator->id,
+        ])->pointResults()->create(['sampling_point_id' => $point->id, 'first_cfu_count' => 999]);
+
+        $reportData = null;
+        app('view')->composer('monitoraggi.pdf.production-session', function ($view) use (&$reportData): void {
+            $reportData = $view->getData();
+        });
+        $url = route('monitoraggi.production-pdf-revisions.store');
+        $this->actingAs($operator)->post($url, ['revision' => 7, 'revision_date' => '2026-12-10'])->assertForbidden();
+        $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'template-produzione']))
+            ->assertOk()->assertSee('Nessuna revisione registrata.');
+        $this->post($url, ['revision' => 7, 'revision_date' => '2026-12-10'])
+            ->assertRedirect(route('monitoraggi.index', ['view' => 'template-produzione', 'env' => 'produzione']))
+            ->assertSessionHasNoErrors();
+
+        $html = view('monitoraggi.pdf.production-session', $reportData)->render();
+        $this->assertStringContainsString('Rev. 7 del 10.12.2026', $html);
+        $this->assertStringContainsString('Punto originale', $html);
+        $this->assertStringNotContainsString('Punto disattivato', $html);
+        $this->assertStringNotContainsString('Punto acqua', $html);
+        $this->assertStringNotContainsString('LOTTO-RISERVATO', $html);
+        $this->assertStringNotContainsString('999', $html);
+        $this->assertStringNotContainsString('24.11.2026', $html);
+        $this->assertCount(0, $reportData['checks']);
+        $first = DB::table('production_pdf_revisions')->where('revision', 7)->first();
+        $this->assertNotNull($first);
+        $this->assertSame($admin->name, $first->created_by_name);
+        $firstPdf = base64_decode($first->pdf_base64, true);
+        $this->assertStringStartsWith('%PDF-', $firstPdf);
+        $download = route('monitoraggi.production-pdf-revisions.download', $first->id);
+        $this->get($download)->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertSame($firstPdf, $this->get($download)->getContent());
+        $this->get(route('monitoraggi.index', ['view' => 'template-produzione']))
+            ->assertSee('10/12/2026')->assertSee($download, false);
+
+        $point->update(['title' => 'Punto aggiornato']);
+        $this->post($url, ['revision' => 7, 'revision_date' => '2026-12-11'])->assertSessionHasErrors('revision');
+        $this->post($url, ['revision' => -1, 'revision_date' => 'non-valida'])->assertSessionHasErrors(['revision', 'revision_date']);
+        $this->post($url, ['revision' => 8, 'revision_date' => '2026-12-11'])->assertSessionHasNoErrors();
+        $this->assertSame($firstPdf, $this->get($download)->getContent());
+        $this->assertStringContainsString('Punto aggiornato', view('monitoraggi.pdf.production-session', $reportData)->render());
+        $this->assertSame(2, DB::table('production_pdf_revisions')->count());
+        $this->actingAs($operator)->get($download)->assertForbidden();
     }
 
     public function test_production_session_pdf_is_downloadable_from_archive_and_scoped_to_production(): void

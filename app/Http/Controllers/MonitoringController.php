@@ -13,9 +13,8 @@ use App\Models\SamplingOperator;
 use App\Models\SamplingSession;
 use App\Models\SamplingUniform;
 use App\Models\User;
+use App\Services\ProductionPdf;
 use Carbon\Carbon;
-use Dompdf\Dompdf;
-use Dompdf\Options;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Response;
 use Illuminate\Http\Request;
@@ -64,6 +63,7 @@ class MonitoringController extends Controller
                 ['key' => 'gestione-reparti', 'label' => 'Gestione tipo di campionamento'],
                 ['key' => 'gestione-punti', 'label' => 'Gestione punti campionamento'],
                 ['key' => 'gestione-operatori', 'label' => 'Anagrafiche operatori'],
+                ['key' => 'template-produzione', 'label' => 'Template PDF produzione'],
                 ['key' => 'trend', 'label' => 'Trend'],
             ];
         }
@@ -548,10 +548,13 @@ class MonitoringController extends Controller
             'trendSeries' => $trendSeries,
             'samplingOperators' => $samplingOperators,
             'samplingUniforms' => $samplingUniforms,
+            'productionPdfRevisions' => $currentView === 'template-produzione'
+                ? DB::table('production_pdf_revisions')->select('id', 'revision', 'revision_date', 'created_by_name', 'created_at')->orderByDesc('id')->get()
+                : collect(),
         ]);
     }
 
-    public function downloadProductionSessionPdf(SamplingSession $session): Response
+    public function downloadProductionSessionPdf(SamplingSession $session, ProductionPdf $pdf): Response
     {
         abort_unless($session->environment === 'produzione', 404);
 
@@ -582,24 +585,16 @@ class MonitoringController extends Controller
             ->orderBy('name')
             ->get();
 
-        $options = new Options;
-        $options->set('defaultFont', 'Times-Roman');
-        $dompdf = new Dompdf($options);
-        $dompdf->loadHtml(view('monitoraggi.pdf.production-session', [
+        $contents = $pdf->render([
             'session' => $session,
             'checks' => $checks,
             'sections' => $sections,
             'closedBy' => $session->closed_by_user_id ? User::query()->find($session->closed_by_user_id) : null,
-        ])->render(), 'UTF-8');
-        $dompdf->setPaper('A4', 'portrait');
-        $dompdf->render();
-
-        $font = $dompdf->getFontMetrics()->getFont('Times-Roman', 'normal');
-        $dompdf->getCanvas()->page_text(439, 43, 'Pag. {PAGE_NUM} di {PAGE_COUNT}', $font, 8, [0, 0, 0]);
+        ]);
 
         $sampledOn = data_get($session->header, 'sampled_on') ?: $checks->first()->sampled_on;
 
-        return response($dompdf->output(), 200, [
+        return response($contents, 200, [
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => 'attachment; filename="monitoraggio-produzione-'.Carbon::parse($sampledOn)->format('Y-m-d').'.pdf"',
         ]);

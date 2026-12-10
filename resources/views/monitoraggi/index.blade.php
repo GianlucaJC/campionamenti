@@ -1172,7 +1172,7 @@
                     <nav class="menu" aria-label="Menu amministrazione" style="margin-top: 0;">
                         @foreach ($adminMenuItems as $menuItem)
                             <a
-                                href="{{ route('monitoraggi.index', array_filter(['view' => $menuItem['key'], 'env' => $menuItem['key'] === 'gestione-operatori' ? 'operatori' : $currentEnvironment, 'sub' => $menuItem['key'] === 'gestione-operatori' ? null : $currentSubEnvironment])) }}"
+                                href="{{ route('monitoraggi.index', array_filter(['view' => $menuItem['key'], 'env' => $menuItem['key'] === 'gestione-operatori' ? 'operatori' : ($menuItem['key'] === 'template-produzione' ? 'produzione' : $currentEnvironment), 'sub' => in_array($menuItem['key'], ['gestione-operatori', 'template-produzione']) ? null : $currentSubEnvironment])) }}"
                                 class="menu-link {{ $currentView === $menuItem['key'] ? 'active' : '' }}"
                             >
                                 {{ $menuItem['label'] }}
@@ -1183,6 +1183,7 @@
             @endif
         </div>
 
+        @if ($currentView !== 'template-produzione')
         <nav class="env-switch" aria-label="Selezione ambiente">
             @foreach ($availableEnvironments as $envCode)
                 <a
@@ -1193,8 +1194,9 @@
                 </a>
             @endforeach
         </nav>
+        @endif
 
-        @if ($availableSubEnvironments->isNotEmpty())
+        @if ($currentView !== 'template-produzione' && $availableSubEnvironments->isNotEmpty())
             <nav class="env-switch" aria-label="Selezione sotto-ambiente" style="margin-top: 10px;">
                 @foreach ($availableSubEnvironments as $subCode => $subLabel)
                     <a
@@ -1681,6 +1683,45 @@
                 @else
                     <p class="hint" style="margin-top:14px;">Seleziona uno o piu punti di campionamento e aggiorna il grafico.</p>
                 @endif
+            </article>
+        @endif
+
+        @if ($currentView === 'template-produzione' && auth()->user()?->isAdmin())
+            <article class="archive-card">
+                <h2 class="section-title">Template PDF produzione</h2>
+                <p class="hint">Genera un modello vuoto con i punti di produzione attivi. Ogni revisione viene conservata senza modifiche, anche se i punti cambiano successivamente.</p>
+                <form action="{{ route('monitoraggi.production-pdf-revisions.store') }}" method="POST" class="department-grid">
+                    @csrf
+                    <div class="field">
+                        <label for="revision">Numero revisione</label>
+                        <input id="revision" type="number" name="revision" min="0" max="4294967295" step="1" value="{{ old('revision') }}" required>
+                    </div>
+                    <div class="field">
+                        <label for="revision_date">Data revisione</label>
+                        <input id="revision_date" type="date" name="revision_date" value="{{ old('revision_date', now()->toDateString()) }}" required>
+                    </div>
+                    <div class="field" style="align-self:end;"><button type="submit">Genera e registra</button></div>
+                </form>
+
+                <h3>Revisioni archiviate</h3>
+                <div class="table-scroll">
+                    <table>
+                        <thead><tr><th>Revisione</th><th>Data revisione</th><th>Registrata da</th><th>Registrata il</th><th>PDF</th></tr></thead>
+                        <tbody>
+                        @forelse ($productionPdfRevisions as $revision)
+                            <tr>
+                                <td>{{ $revision->revision }}</td>
+                                <td>{{ \Carbon\Carbon::parse($revision->revision_date)->format('d/m/Y') }}</td>
+                                <td>{{ $revision->created_by_name }}</td>
+                                <td>{{ \Carbon\Carbon::parse($revision->created_at)->format('d/m/Y H:i') }}</td>
+                                <td><a href="{{ route('monitoraggi.production-pdf-revisions.download', $revision->id) }}">Scarica PDF</a></td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="5">Nessuna revisione registrata.</td></tr>
+                        @endforelse
+                        </tbody>
+                    </table>
+                </div>
             </article>
         @endif
 

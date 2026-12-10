@@ -69,7 +69,7 @@
             <tr>
                 <td style="width: 31%;" class="brand">Liofilchem®</td>
                 <td style="width: 38%;" class="document-title">MONITORAGGIO<br>MICROBIOLOGICO CAPPE E<br>SUPERFICI</td>
-                <td style="width: 22%;" class="document-code"><strong>Da MOD 107/N</strong><br>Rev. 6 del 17.07.2026</td>
+                <td style="width: 22%;" class="document-code"><strong>Da MOD 107/N</strong><br>Rev. {{ $documentRevision['revision'] ?? '6' }} del {{ isset($documentRevision) ? $formatDate($documentRevision['revision_date']) : '17.07.2026' }}</td>
                 <td style="width: 9%;" class="sop">SOP 06</td>
             </tr>
         </table>
@@ -199,6 +199,6 @@
             <div>{{ $check->section?->name }}: {{ $check->notes }}</div>
         @endforeach
     </div>
-    <table class="signatures"><tr><td>Data {{ $formatDate($session->closed_at) ?: '__________________' }}</td><td>Controllo Qualità {{ $closedBy?->name ?: '__________________________' }}</td></tr></table>
+    <table class="signatures"><tr><td>Data {{ $formatDate($session?->closed_at) ?: '__________________' }}</td><td>Controllo Qualità {{ $closedBy?->name ?: '__________________________' }}</td></tr></table>
 </body>
 </html>
