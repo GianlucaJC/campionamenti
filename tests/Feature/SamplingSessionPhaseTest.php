@@ -1281,7 +1281,13 @@ class SamplingSessionPhaseTest extends TestCase
             'monitoring_section_id' => $section->id,
             'sampling_session_id' => $session->id,
             'sampled_on' => '2026-11-24',
+            'first_reading_on' => '2026-11-27',
             'created_by_user_id' => $operator->id,
+        ]);
+        $check->phaseStates()->create([
+            'phase' => 'reading_1',
+            'signed_by_user_id' => $operator->id,
+            'signed_at' => '2026-11-27 10:00:00',
         ]);
         $otherSection = MonitoringSection::query()->create([
             'code' => 'reparto-slide',
@@ -1293,41 +1299,106 @@ class SamplingSessionPhaseTest extends TestCase
             'monitoring_section_id' => $otherSection->id,
             'sampling_session_id' => $session->id,
             'sampled_on' => '2026-11-24',
+            'first_reading_on' => '2026-11-28',
             'created_by_user_id' => $operator->id,
         ]);
         $result = $check->pointResults()->create([
             'sampling_point_id' => $point->id,
             'sampled_at' => '09:15',
             'is_operational' => false,
+            'product_lot' => 'PROD-42',
         ]);
         $result->readings()->createMany([
-            ['reading_number' => 1, 'cfu_count' => 2],
+            ['reading_number' => 1, 'cfu_count' => 0],
             ['reading_number' => 2, 'cfu_count' => 3],
+        ]);
+        $otherSection->samplingPoints()->create([
+            'legacy_code' => '22',
+            'title' => 'Punto aria senza risultati',
+            'sample_kind' => 'air_active',
+        ]);
+        $swabSection = MonitoringSection::query()->create([
+            'code' => 'swab',
+            'name' => 'Reparto swab non campionato',
+            'environment' => 'produzione',
+            'is_active' => true,
+        ]);
+        $swabSection->samplingPoints()->create([
+            'legacy_code' => '73',
+            'title' => 'Punto swab vuoto',
+            'sample_kind' => 'surface_swab',
+        ]);
+        $surface = $section->samplingPoints()->create([
+            'legacy_code' => '61',
+            'title' => 'Superficie campionata',
+            'sample_kind' => 'surface_contact',
+        ]);
+        $check->pointResults()->create([
+            'sampling_point_id' => $surface->id,
+            'first_cfu_count' => 4,
+            'cfu_count' => 4,
+        ]);
+        $swab = $section->samplingPoints()->create([
+            'legacy_code' => '74',
+            'title' => 'Swab campionato',
+            'sample_kind' => 'surface_swab',
+            'is_active' => false,
+        ]);
+        $swabResult = $check->pointResults()->create(['sampling_point_id' => $swab->id]);
+        $swabResult->readings()->createMany([
+            ['reading_number' => 1, 'growth_result' => 'growth'],
+            ['reading_number' => 2, 'growth_result' => 'no_growth'],
         ]);
 
         $archiveResponse = $this->actingAs($operator)
             ->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'produzione']))
             ->assertOk()
             ->assertSee(route('monitoraggi.sessions.production-pdf', $session), false)
-            ->assertSee('data-production-pdf-dialog', false)
-            ->assertSee('name="section"', false)
             ->assertSee('Scarica PDF');
         $this->assertStringContainsString('Reparto Piastre', $archiveResponse->getContent());
         $this->assertStringContainsString('Reparto Slide', $archiveResponse->getContent());
 
-        $this->get(route('monitoraggi.sessions.production-pdf', [
-            'session' => $session->id,
-            'section' => $section->id,
-        ]))
+        $reportData = null;
+        app('view')->composer('monitoraggi.pdf.production-session', function ($view) use (&$reportData): void {
+            $reportData = $view->getData();
+        });
+        $this->get(route('monitoraggi.sessions.production-pdf', $session))
             ->assertOk()
             ->assertHeader('content-type', 'application/pdf')
-            ->assertHeader('content-disposition', 'attachment; filename="monitoraggio-reparto-piastre-2026-11-24.pdf"')
+            ->assertHeader('content-disposition', 'attachment; filename="monitoraggio-produzione-2026-11-24.pdf"')
             ->assertSee('%PDF-', false);
 
-        $this->get(route('monitoraggi.sessions.production-pdf', [
-            'session' => $session->id,
-            'section' => 99999,
-        ]))->assertNotFound();
+        $html = view('monitoraggi.pdf.production-session', $reportData)->render();
+        $this->assertStringContainsString('MONITORAGGIO MICROBIOLOGICO LAMINAR FLOW E AMBIENTI', $html);
+        $this->assertStringContainsString('MONITORAGGIO MICROBIOLOGICO CON SWAB', $html);
+        $this->assertStringContainsString('MONITORAGGIO MICROBIOLOGICO SUPERFICI', $html);
+        $this->assertStringContainsString('Reparto swab non campionato', $html);
+        $this->assertStringContainsString('Punto swab vuoto', $html);
+        $this->assertStringContainsString('PROD-42', $html);
+        $this->assertStringContainsString('27.11.2026', $html);
+        $this->assertStringContainsString('28.11.2026', $html);
+        $this->assertStringContainsString($operator->name, $html);
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+        $xpath = new \DOMXPath($document);
+        $airRow = $xpath->query('//tr[td[normalize-space()="Punto aria senza risultati"]]')->item(0);
+        $this->assertNotNull($airRow);
+        $this->assertSame('', trim($xpath->query('./td[3]', $airRow)->item(0)->textContent));
+        $this->assertSame('', trim($xpath->query('./td[5]', $airRow)->item(0)->textContent));
+        $this->assertSame('', trim($xpath->query('./td[7]', $airRow)->item(0)->textContent));
+        $surfaceRow = $xpath->query('//tr[td[normalize-space()="Superficie campionata"]]')->item(0);
+        $this->assertSame('4', trim($xpath->query('./td[5]', $surfaceRow)->item(0)->textContent));
+        $this->assertSame('', trim($xpath->query('./td[6]', $surfaceRow)->item(0)->textContent));
+        $resultRow = $xpath->query('//tr[td[contains(text(),"Macchina piastre MP02")]]')->item(0);
+        $this->assertSame('0', trim($xpath->query('./td[5]', $resultRow)->item(0)->textContent));
+        $this->assertSame('3', trim($xpath->query('./td[6]', $resultRow)->item(0)->textContent));
+        $swabRow = $xpath->query('//tr[td[normalize-space()="Swab campionato"]]')->item(0);
+        $this->assertNotNull($swabRow);
+        $this->assertSame('X', trim($xpath->query('./td[5]/span[1]', $swabRow)->item(0)->textContent));
+        $this->assertSame('X', trim($xpath->query('./td[6]/span[2]', $swabRow)->item(0)->textContent));
+        $emptySwabRow = $xpath->query('//tr[td[normalize-space()="Punto swab vuoto"]]')->item(0);
+        $this->assertSame('', trim($xpath->query('./td[5]/span[1]', $emptySwabRow)->item(0)->textContent));
+        $this->assertSame('', trim($xpath->query('./td[5]/span[2]', $emptySwabRow)->item(0)->textContent));
 
         $waterSession = SamplingSession::query()->create([
             'id' => (string) Str::uuid(),

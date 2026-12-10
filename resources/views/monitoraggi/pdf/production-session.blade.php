@@ -1,14 +1,30 @@
 @php
     $header = $session->header ?? [];
     $firstCheck = $checks->first();
-    $sampledOn = data_get($header, 'sampled_on', $firstCheck?->sampled_on);
-    $incubationStartedOn = data_get($header, 'incubation_started_on', $firstCheck?->incubation_started_on);
     $formatDate = static fn ($value) => filled($value) ? \Carbon\Carbon::parse($value)->format('d.m.Y') : '';
-    $formatReading = static function ($result, int $number) {
+    $groups = [
+        'air_active' => ['title' => 'MONITORAGGIO MICROBIOLOGICO LAMINAR FLOW E AMBIENTI', 'unit' => 'UFC/m³'],
+        'surface_swab' => ['title' => 'MONITORAGGIO MICROBIOLOGICO CON SWAB', 'unit' => null],
+        'surface_contact' => ['title' => 'MONITORAGGIO MICROBIOLOGICO SUPERFICI', 'unit' => 'UFC/piastra'],
+    ];
+    if ($sections->flatMap->samplingPoints->contains('sample_kind', 'air_passive')) {
+        $groups['air_passive'] = ['title' => 'MONITORAGGIO MICROBIOLOGICO ARIA PASSIVA', 'unit' => 'UFC/piastra'];
+    }
+    foreach ($sections->flatMap->samplingPoints->pluck('sample_kind')->unique() as $kind) {
+        if (! isset($groups[$kind])) {
+            $groups[$kind] = ['title' => 'MONITORAGGIO MICROBIOLOGICO - '.mb_strtoupper($kind), 'unit' => null];
+        }
+    }
+    $checksBySection = $checks->groupBy('monitoring_section_id');
+    $readingValue = static function ($result, int $number, bool $swab) {
+        if (! $result) {
+            return null;
+        }
         $reading = $result->readings->firstWhere('reading_number', $number);
-
-        return $reading?->cfu_count
-            ?? ($number === 1 ? $result->first_cfu_count : $result->second_cfu_count);
+        if ($swab) {
+            return $reading?->growth_result ?? ($number === 1 ? $result->first_growth_result : $result->second_growth_result);
+        }
+        return $reading?->cfu_count ?? ($number === 1 ? $result->first_cfu_count : ($result->second_cfu_count ?? ($result->first_cfu_count === null && $result->readings->isEmpty() ? $result->cfu_count : null)));
     };
 @endphp
 <!DOCTYPE html>
@@ -16,236 +32,173 @@
 <head>
     <meta charset="UTF-8">
     <style>
-        @page {
-            margin: 37mm 12mm 24mm;
-        }
-
-        body {
-            color: #111;
-            font-family: "Times-Roman", serif;
-            font-size: 8px;
-        }
-
-        .page-header {
-            position: fixed;
-            top: -30mm;
-            left: 0;
-            right: 0;
-            height: 25mm;
-        }
-
-        .header-table,
-        .session-header,
-        .results,
-        .signatures {
-            border-collapse: collapse;
-            width: 100%;
-        }
-
-        .header-table td {
-            border: 1px solid #111;
-            padding: 3px;
-            text-align: center;
-            vertical-align: middle;
-        }
-
-        .brand {
-            font-family: "Times-Roman", serif;
-            font-size: 24px;
-            font-weight: bold;
-            white-space: nowrap;
-        }
-
-        .document-title {
-            font-size: 8px;
-            font-weight: bold;
-            line-height: 1.3;
-        }
-
-        .document-subtitle {
-            margin-top: 2px;
-            font-size: 6px;
-            font-weight: normal;
-            line-height: 1.2;
-        }
-
-        .document-code {
-            font-size: 9px;
-            line-height: 1.6;
-        }
-
-        .sop {
-            font-size: 10px;
-            white-space: nowrap;
-        }
-
-        .session-header {
-            margin-bottom: 5mm;
-            font-size: 9px;
-        }
-
-        .session-header td {
-            border: 1px solid #111;
-            padding: 4px;
-            height: 6mm;
-        }
-
-        .session-header .label {
-            width: 37%;
-        }
-
-        .results {
-            font-size: 7px;
-            table-layout: fixed;
-        }
-
-        .results th,
-        .results td {
-            border: 1px solid #111;
-            padding: 3px 2px;
-            text-align: center;
-            vertical-align: middle;
-        }
-
-        .results thead {
-            display: table-header-group;
-        }
-
-        .results th {
-            background: #e3e3e3;
-            font-weight: bold;
-        }
-
-        .results .description {
-            text-align: left;
-        }
-
-        .section-heading {
-            background: #f0f0f0;
-            font-weight: bold;
-            text-align: left !important;
-        }
-
-        .results tr {
-            page-break-inside: avoid;
-        }
-
-        .notes {
-            margin-top: 5mm;
-            min-height: 12mm;
-        }
-
-        .signatures {
-            margin-top: 5mm;
-        }
-
-        .signatures td {
-            padding: 4px;
-            text-align: center;
-            width: 50%;
-        }
-
-        .page-footer {
-            position: fixed;
-            bottom: -17mm;
-            left: 0;
-            right: 0;
-            border-top: 1px solid #555;
-            padding-top: 2mm;
-            text-align: center;
-            font-family: "Times-Roman", serif;
-            font-size: 8px;
-            font-style: italic;
-        }
+        @page { margin: 24mm 11mm 20mm; }
+        body { font-family: "DejaVu Serif", serif; font-size: 9px; color: #000; }
+        .page-header { position: fixed; top: -20mm; left: 0; right: 0; }
+        table { border-collapse: collapse; width: 100%; }
+        .header-table td { border: 1.5px solid #000; text-align: center; vertical-align: middle; height: 15mm; }
+        .brand { font-size: 25px; font-weight: bold; white-space: nowrap; }
+        .document-title { font-size: 12px; font-weight: bold; }
+        .document-code { font-size: 10px; line-height: 1.3; vertical-align: top !important; padding-top: 3px; }
+        .sop { font-size: 9px; font-style: italic; }
+        .page-footer { position: fixed; bottom: -14mm; left: 12%; right: 12%; border-top: 1px solid #000; text-align: center; font-size: 8px; padding-top: 2px; }
+        .session-header { margin-bottom: 5mm; font-size: 10px; }
+        .session-header td { border: 1px solid #000; padding: 3px; }
+        .session-header .label { width: 34%; }
+        .results { table-layout: fixed; margin-top: 5mm; }
+        .results thead { display: table-header-group; }
+        .results th, .results td { border: 1px solid #000; padding: 3px; text-align: center; vertical-align: middle; overflow-wrap: break-word; }
+        .results th { background: #dedede; font-weight: bold; }
+        .results .column-widths th { border: 0; padding: 0; height: 0; line-height: 0; font-size: 0; }
+        .results .group-title { font-size: 10px; padding: 5px 2px; }
+        .results .section-heading { background: #d6d6d6; font-weight: bold; }
+        .results .status, .results .growth { text-align: left; }
+        .results tr { page-break-inside: avoid; }
+        .box { display: inline-block; border: 1px solid #000; width: 6px; height: 6px; line-height: 6px; font-family: sans-serif; font-size: 7px; text-align: center; }
+        .reading-summary { width: 62%; margin-left: 38%; margin-bottom: 5mm; }
+        .reading-summary td { padding: 4px; text-align: center; border: 1px solid #000; }
+        .reading-summary .summary-label { border: 0; text-align: right; width: 38%; }
+        .notes { margin-top: 5mm; min-height: 15mm; border-bottom: 1px solid #000; }
+        .signatures { margin-top: 8mm; }
+        .signatures td { width: 50%; }
     </style>
 </head>
 <body>
     <header class="page-header">
         <table class="header-table">
             <tr>
-                <td style="width: 34%;"><span class="brand">Liofilchem®</span></td>
-                <td style="width: 34%;" class="document-title">
-                    MONITORAGGIO MICROBIOLOGICO<br>
-                    {{ mb_strtoupper($section->name) }}: CAMPIONAMENTO
-                    @if (filled($section->description))
-                        <div class="document-subtitle">{{ $section->description }}</div>
-                    @endif
-                </td>
-                <td style="width: 25%;" class="document-code">
-                    MOD 107 / D<br>
-                    Revisione&nbsp; 4 &nbsp;del 30.03.2018
-                </td>
-                <td style="width: 7%;" class="sop">SOP 06</td>
+                <td style="width: 31%;" class="brand">Liofilchem®</td>
+                <td style="width: 38%;" class="document-title">MONITORAGGIO<br>MICROBIOLOGICO CAPPE E<br>SUPERFICI</td>
+                <td style="width: 22%;" class="document-code"><strong>Da MOD 107/N</strong><br>Rev. 6 del 17.07.2026</td>
+                <td style="width: 9%;" class="sop">SOP 06</td>
             </tr>
         </table>
     </header>
-
-    <footer class="page-footer">
-        ©Questo documento è di proprietà della Liofilchem® s.r.l. che se ne riserva tutti i diritti.
-    </footer>
+    <footer class="page-footer">©Questo documento è di proprietà della Liofilchem® s.r.l. che se ne riserva tutti i diritti.</footer>
 
     <table class="session-header">
-        <tbody>
-        <tr><td class="label">Operatore:</td><td>{{ data_get($header, 'operator_name', $firstCheck?->operator_name) }}</td></tr>
-        <tr><td class="label">Data prelievo/Inizio incubazione:</td><td>{{ $formatDate($sampledOn) }}{{ filled($incubationStartedOn) ? ' / '.$formatDate($incubationStartedOn) : '' }}</td></tr>
-        <tr><td class="label">Operatore CQ:</td><td>{{ data_get($header, 'cq_operator_name', $firstCheck?->cq_operator_name) }}</td></tr>
-        <tr><td class="label">Lotto piastre:</td><td>{{ data_get($header, 'media_lot', $firstCheck?->media_lot) }}</td></tr>
-        </tbody>
+        <tr><td class="label">Data prelievo/Inizio incubazione:</td><td>{{ $formatDate(data_get($header, 'sampled_on', $firstCheck?->sampled_on)) }}</td><td>{{ $formatDate(data_get($header, 'incubation_started_on', $firstCheck?->incubation_started_on)) }}</td></tr>
+        <tr><td>Operatore CQ:</td><td colspan="2">{{ data_get($header, 'cq_operator_name', $firstCheck?->cq_operator_name) }}</td></tr>
+        <tr><td>Operatore:</td><td colspan="2">{{ data_get($header, 'operator_name', $firstCheck?->operator_name) }}</td></tr>
+        <tr><td>Lotto piastre:</td><td colspan="2">{{ data_get($header, 'media_lot', $firstCheck?->media_lot) }}</td></tr>
+        <tr><td>Lotto provette:</td><td colspan="2">{{ data_get($header, 'swab_lot', $firstCheck?->swab_lot) }}</td></tr>
     </table>
 
-    <table class="results">
-        <thead>
-        <tr>
-            <th style="width: 5%;">ID</th>
-            <th style="width: 31%;">Descrizione</th>
-            <th style="width: 8%;">Ora</th>
-            <th style="width: 14%;">Reparto</th>
-            <th style="width: 12%;">I lettura<br>(72 h)<br>Incub. 20-25°C<br>(UFC/m3)</th>
-            <th style="width: 12%;">Lettura finale<br>(48 h)<br>Incub. 30-35°C<br>(UFC/m3)</th>
-            <th style="width: 9%;">Limite di<br>allarme<br>UFC/m3</th>
-            <th style="width: 9%;">Limite di<br>azione<br>UFC/m3</th>
-        </tr>
-        </thead>
-        <tbody>
-        @foreach ($checks as $check)
-            <tr><td colspan="8" class="section-heading">{{ $check->section?->name ?? 'Sezione rimossa' }}</td></tr>
-            @foreach ($check->pointResults->sortBy(fn ($result) => $result->point?->sort_order ?? 999999) as $result)
-                @php
-                    $point = $result->point;
-                    $department = $point?->department?->name ?? '';
-                    $isNegativeControl = str_contains(mb_strtolower($point?->title ?? ''), 'controllo negativo');
-                    $isAmbient = str_contains(mb_strtolower($department), 'ambiente');
-                    $isLaminar = str_contains(mb_strtolower($department), 'laminar');
-                    $alertLimit = $isAmbient ? '50' : ($isLaminar && ! $isNegativeControl ? '<1' : '');
-                    $actionLimit = $isAmbient ? '100' : ($isLaminar && ! $isNegativeControl ? '1' : '');
-                    $operational = $result->is_operational === null ? '' : ($result->is_operational ? 'Operativo' : 'Non Operativo');
-                    $finalReading = $result->readings->sortByDesc('reading_number')->first();
-                @endphp
-                <tr>
-                    <td>{{ $point?->legacy_code }}</td>
-                    <td class="description">{{ $point?->title ?? 'Punto rimosso' }}</td>
-                    <td>{{ $result->sampled_at ? substr((string) $result->sampled_at, 0, 5) : '' }}</td>
-                    <td>{{ $operational }}</td>
-                    <td>{{ $formatReading($result, 1) }}</td>
-                    <td>{{ $finalReading?->reading_number > 1 ? $finalReading->cfu_count : ($result->second_cfu_count ?? $result->cfu_count) }}</td>
-                    <td>{{ $alertLimit }}</td>
-                    <td>{{ $actionLimit }}</td>
+    @foreach ($groups as $kind => $group)
+        @php $swab = $kind === 'surface_swab'; @endphp
+        <table class="results">
+            <thead>
+                <tr class="column-widths">
+                    <th style="width: 6%;"></th><th style="width: {{ $swab ? '26' : '24' }}%;"></th>
+                    <th style="width: 7%;"></th><th style="width: 19%;"></th>
+                    <th style="width: {{ $swab ? '21' : '14' }}%;"></th><th style="width: {{ $swab ? '21' : '14' }}%;"></th>
+                    @unless ($swab)<th style="width: 8%;"></th><th style="width: 8%;"></th>@endunless
                 </tr>
-            @endforeach
-        @endforeach
-        </tbody>
-    </table>
+                <tr><th colspan="{{ $swab ? 6 : 8 }}" class="group-title">{{ $group['title'] }}</th></tr>
+                <tr>
+                    <th style="width: 6%;">ID</th>
+                    <th style="width: {{ $swab ? '26' : '24' }}%;">Descrizione</th>
+                    <th style="width: 7%;">Ora</th>
+                    <th style="width: 19%;">Reparto</th>
+                    <th style="width: {{ $swab ? '21' : '14' }}%;">I lettura<br>(72 h)<br>Incub. 20-25 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
+                    <th style="width: {{ $swab ? '21' : '14' }}%;">Lettura finale<br>(48 h)<br>Incub. 30-35 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
+                    @unless ($swab)
+                        <th style="width: 8%;">Limite di<br>allerta<br>{{ $group['unit'] }}</th>
+                        <th style="width: 8%;">Limite di<br>azione<br>{{ $group['unit'] }}</th>
+                    @endunless
+                </tr>
+            </thead>
+            <tbody>
+                @php $hasPoints = false; $hasControl = false; @endphp
+                @foreach ($sections as $section)
+                    @php
+                        $sectionChecks = $checksBySection->get($section->id, collect());
+                        $results = $sectionChecks->flatMap->pointResults;
+                        $points = $section->samplingPoints->filter(fn ($point) => $point->sample_kind === $kind && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
+                    @endphp
+                    @if ($points->isNotEmpty())
+                        @php $hasPoints = true; @endphp
+                        <tr><td colspan="{{ $swab ? 6 : 8 }}" class="section-heading">{{ $section->name }}</td></tr>
+                        @foreach ($points as $point)
+                            @php
+                                $hasControl = $hasControl || str_contains(mb_strtolower($point->title), 'controllo negativo');
+                                $pointResults = $results->where('sampling_point_id', $point->id);
+                                if ($pointResults->isEmpty()) {
+                                    $pointResults = collect([null]);
+                                }
+                            @endphp
+                            @foreach ($pointResults as $result)
+                                <tr>
+                                    <td>{{ $point->legacy_code }}</td>
+                                    <td>{{ $point->title }}@if (filled($result?->notes))<br><em>Note: {{ $result->notes }}</em>@endif</td>
+                                    <td>{{ $result?->sampled_at ? substr((string) $result->sampled_at, 0, 5) : '' }}</td>
+                                    <td class="status">
+                                        @if ($point->requires_operational_status)
+                                            <span class="box">{{ $result && $result->is_operational !== null && $result->is_operational ? 'X' : '' }}</span> Operativo<br>
+                                            (Lotto {{ $result?->product_lot ?: '____________' }})<br>
+                                            <span class="box">{{ $result && $result->is_operational !== null && ! $result->is_operational ? 'X' : '' }}</span> Non operativo
+                                        @elseif ($point->requires_product_lot)
+                                            Lotto {{ $result?->product_lot ?: '____________' }}
+                                        @endif
+                                    </td>
+                                    @foreach ([1, 2] as $number)
+                                        @php $value = $readingValue($result, $number, $swab); @endphp
+                                        <td class="{{ $swab ? 'growth' : '' }}">
+                                            @if ($swab)
+                                                <span class="box">{{ $value === 'growth' ? 'X' : '' }}</span> Crescita<br>
+                                                <span class="box">{{ $value === 'no_growth' ? 'X' : '' }}</span> Non crescita
+                                            @else
+                                                {{ $value }}
+                                            @endif
+                                            @if ($number === 2 && $result)
+                                                @foreach ($result->readings->where('reading_number', '>', 2)->sortBy('reading_number') as $extraReading)
+                                                    <br>Lettura {{ $extraReading->reading_number }}: {{ $swab ? ($extraReading->growth_result === 'growth' ? 'Crescita' : ($extraReading->growth_result === 'no_growth' ? 'Non crescita' : '')) : $extraReading->cfu_count }}
+                                                @endforeach
+                                            @endif
+                                        </td>
+                                    @endforeach
+                                    @unless ($swab)<td></td><td></td>@endunless
+                                </tr>
+                            @endforeach
+                        @endforeach
+                    @endif
+                @endforeach
+                @unless ($hasPoints)
+                    <tr><td colspan="{{ $swab ? 6 : 8 }}" style="height: 12mm;"></td></tr>
+                @endunless
+                @unless ($hasControl)
+                    <tr><td colspan="4" style="text-align: right;">Controllo negativo</td><td></td><td></td>@unless ($swab)<td></td><td></td>@endunless</tr>
+                @endunless
+            </tbody>
+        </table>
+        @php
+            $summaryChecks = $checks->filter(fn ($check) => $sections->firstWhere('id', $check->monitoring_section_id)?->samplingPoints->contains('sample_kind', $kind)
+                && (filled($check->first_reading_on) || filled($check->second_reading_on)
+                    || $check->phaseIsSigned('reading_1') || $check->phaseIsSigned('reading_2')
+                    || filled($check->first_reading_completed_signature) || filled($check->second_reading_completed_signature)));
+        @endphp
+        @forelse ($summaryChecks as $summaryCheck)
+            @php
+                $firstState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_1');
+                $secondState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_2');
+            @endphp
+            <table class="reading-summary">
+                <tr><td class="summary-label">{{ $summaryCheck->section?->name }}<br>Data lettura:</td><td>{{ $formatDate($summaryCheck->first_reading_on) }}</td><td>{{ $formatDate($summaryCheck->second_reading_on) }}</td></tr>
+                <tr><td class="summary-label"><em>Firma operatore:</em></td><td>{{ $summaryCheck->phaseIsSigned('reading_1') ? ($firstState?->signer?->name ?? $summaryCheck->first_reading_completed_signature) : '' }}</td><td>{{ $summaryCheck->phaseIsSigned('reading_2') ? ($secondState?->signer?->name ?? $summaryCheck->second_reading_completed_signature) : '' }}</td></tr>
+            </table>
+        @empty
+            <table class="reading-summary">
+                <tr><td class="summary-label">Data lettura:</td><td></td><td></td></tr>
+                <tr><td class="summary-label"><em>Firma operatore:</em></td><td></td><td></td></tr>
+            </table>
+        @endforelse
+    @endforeach
 
-    <div class="notes">
-        <strong>Note:</strong>
+    <div class="notes"><em>Note:</em>
         @foreach ($checks->filter(fn ($check) => filled($check->notes)) as $check)
             <div>{{ $check->section?->name }}: {{ $check->notes }}</div>
         @endforeach
     </div>
-    <table class="signatures">
-        <tr><td colspan="2">Data lettura</td></tr>
-        <tr><td colspan="2">Firma operatore</td></tr>
-        <tr><td>Data</td><td>Controllo Qualità</td></tr>
-    </table>
+    <table class="signatures"><tr><td>Data {{ $formatDate($session->closed_at) ?: '__________________' }}</td><td>Controllo Qualità {{ $closedBy?->name ?: '__________________________' }}</td></tr></table>
 </body>
 </html>

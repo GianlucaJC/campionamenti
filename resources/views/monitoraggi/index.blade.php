@@ -798,36 +798,6 @@
             text-decoration: none;
         }
 
-        .production-pdf-dialog {
-            width: min(440px, calc(100vw - 24px));
-            max-width: calc(100vw - 24px);
-            padding: 0;
-            border: 1px solid var(--line);
-            border-radius: 12px;
-            box-shadow: 0 18px 48px rgba(31, 42, 48, 0.28);
-        }
-
-        .production-pdf-dialog::backdrop {
-            background: rgba(31, 42, 48, 0.48);
-        }
-
-        .production-pdf-dialog-body {
-            display: grid;
-            gap: 14px;
-            padding: 20px;
-        }
-
-        .production-pdf-dialog-body h3,
-        .production-pdf-dialog-body p {
-            margin: 0;
-        }
-
-        .production-pdf-dialog-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-
         .archive-delete-link {
             color: #b83232;
             font-weight: 700;
@@ -1457,48 +1427,14 @@
                                         $sessionPdfSections = $sessionCheck->sampling_session_id
                                             ? $archiveSessionChecks->get($sessionCheck->sampling_session_id, collect())
                                                 ->filter(fn ($check) => ! $check->trashed()
-                                                    && $check->section?->is_active
-                                                    && (($check->section?->environment ?: 'produzione') === 'produzione'))
+                                                    && $check->section
+                                                    && (($check->section->environment ?: 'produzione') === 'produzione'))
                                                 ->unique('monitoring_section_id')
                                                 ->keyBy('monitoring_section_id')
                                             : collect();
                                     @endphp
                                     @if ($currentEnvironment === 'produzione' && $archiveSession && ! $sessionCheck->trashed() && $sessionPdfSections->isNotEmpty())
-                                        <button
-                                            type="button"
-                                            class="archive-edit-button archive-pdf-button"
-                                            data-production-pdf-open
-                                            aria-haspopup="dialog"
-                                            aria-controls="production-pdf-dialog-{{ $archiveSession->id }}"
-                                        >Scarica PDF</button>
-                                        <dialog
-                                            id="production-pdf-dialog-{{ $archiveSession->id }}"
-                                            class="production-pdf-dialog"
-                                            data-production-pdf-dialog
-                                            aria-labelledby="production-pdf-title-{{ $archiveSession->id }}"
-                                        >
-                                            <form method="GET" action="{{ route('monitoraggi.sessions.production-pdf', $archiveSession) }}">
-                                                <div class="production-pdf-dialog-body">
-                                                    <div>
-                                                        <h3 id="production-pdf-title-{{ $archiveSession->id }}">Scarica PDF</h3>
-                                                        <p class="hint">Seleziona il reparto da includere nel documento.</p>
-                                                    </div>
-                                                    <div class="field">
-                                                        <label for="production-pdf-section-{{ $archiveSession->id }}">Reparto</label>
-                                                        <select id="production-pdf-section-{{ $archiveSession->id }}" name="section" required>
-                                                            <option value="">Seleziona un reparto</option>
-                                                            @foreach ($sessionPdfSections as $pdfCheck)
-                                                                <option value="{{ $pdfCheck->monitoring_section_id }}">{{ $pdfCheck->section->name }}</option>
-                                                            @endforeach
-                                                        </select>
-                                                    </div>
-                                                    <div class="production-pdf-dialog-actions">
-                                                        <button type="submit">Genera PDF</button>
-                                                        <button type="button" class="soft-btn" data-production-pdf-close>Chiudi</button>
-                                                    </div>
-                                                </div>
-                                            </form>
-                                        </dialog>
+                                        <a class="archive-edit-button archive-pdf-button" href="{{ route('monitoraggi.sessions.production-pdf', $archiveSession) }}">Scarica PDF</a>
                                     @endif
                                     @if ($sessionCheck->trashed())
                                         @foreach ($sessionChecks as $sectionCheck)
@@ -2957,24 +2893,6 @@
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {
-        document.querySelectorAll('[data-production-pdf-open]').forEach(function (button) {
-            var dialog = document.getElementById(button.getAttribute('aria-controls'));
-
-            if (!dialog) {
-                return;
-            }
-
-            button.addEventListener('click', function () {
-                dialog.showModal();
-            });
-
-            dialog.querySelectorAll('[data-production-pdf-close]').forEach(function (closeButton) {
-                closeButton.addEventListener('click', function () {
-                    dialog.close();
-                });
-            });
-        });
-
         document.querySelectorAll('[data-operator-section-select]').forEach(function (select) {
             select.addEventListener('change', function () {
                 var currentPanel = select.closest('[data-operator-section-panel]');

@@ -18,6 +18,7 @@ Le sezioni, i reparti e i punti di campionamento sono gestiti da database e non 
 - Archivio con filtri data e paginazione server-side.
 - Gestione amministrativa di sezioni, reparti e punti di campionamento.
 - Fasi di produzione con firme e tracciamento delle operazioni.
+- L'archivio produzione consente di scaricare un PDF unico per sessione, ispirato al MOD 107/N: include i punti attualmente configurati anche quando non campionati e i punti disattivati già campionati. I limiti di allerta e azione restano vuoti perché non sono configurati nell'applicazione.
 - Seeder iniziale con sezioni e punti principali derivati dal legacy.
 
 ## Ruoli

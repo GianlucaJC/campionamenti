@@ -12,6 +12,7 @@ use App\Models\SamplingPoint;
 use App\Models\SamplingOperator;
 use App\Models\SamplingSession;
 use App\Models\SamplingUniform;
+use App\Models\User;
 use Carbon\Carbon;
 use Dompdf\Dompdf;
 use Dompdf\Options;
@@ -550,56 +551,57 @@ class MonitoringController extends Controller
         ]);
     }
 
-    public function downloadProductionSessionPdf(Request $request, SamplingSession $session): Response
+    public function downloadProductionSessionPdf(SamplingSession $session): Response
     {
         abort_unless($session->environment === 'produzione', 404);
 
-        $sectionId = $request->query('section');
-        abort_unless(
-            is_scalar($sectionId)
-                && filter_var((string) $sectionId, FILTER_VALIDATE_INT) !== false
-                && (int) $sectionId > 0,
-            404
-        );
-
         $checks = MicrobiologicalCheck::query()
             ->where('sampling_session_id', $session->id)
-            ->where('monitoring_section_id', (int) $sectionId)
             ->whereHas('section', fn ($query) => $query
-                ->where('is_active', true)
                 ->where(function ($environmentQuery): void {
                     $environmentQuery
                         ->where('environment', 'produzione')
                         ->orWhereNull('environment');
                 }))
             ->with([
-                'section.departments',
+                'section',
                 'pointResults.point.department',
                 'pointResults.readings',
+                'phaseStates.signer',
             ])
             ->orderBy('monitoring_section_id')
             ->get();
 
         abort_if($checks->isEmpty(), 404);
 
-        $section = $checks->first()->section;
+        $sections = MonitoringSection::query()
+            ->where(fn ($query) => $query->where('environment', 'produzione')->orWhereNull('environment'))
+            ->where(fn ($query) => $query->where('is_active', true)->orWhereIn('id', $checks->pluck('monitoring_section_id')))
+            ->with('samplingPoints.department')
+            ->orderBy('sort_order')
+            ->orderBy('name')
+            ->get();
+
         $options = new Options;
         $options->set('defaultFont', 'Times-Roman');
         $dompdf = new Dompdf($options);
         $dompdf->loadHtml(view('monitoraggi.pdf.production-session', [
             'session' => $session,
             'checks' => $checks,
-            'section' => $section,
+            'sections' => $sections,
+            'closedBy' => $session->closed_by_user_id ? User::query()->find($session->closed_by_user_id) : null,
         ])->render(), 'UTF-8');
         $dompdf->setPaper('A4', 'portrait');
         $dompdf->render();
 
         $font = $dompdf->getFontMetrics()->getFont('Times-Roman', 'normal');
-        $dompdf->getCanvas()->page_text(422, 52, 'Pag {PAGE_NUM} di {PAGE_COUNT}', $font, 8, [0, 0, 0]);
+        $dompdf->getCanvas()->page_text(439, 43, 'Pag. {PAGE_NUM} di {PAGE_COUNT}', $font, 8, [0, 0, 0]);
+
+        $sampledOn = data_get($session->header, 'sampled_on') ?: $checks->first()->sampled_on;
 
         return response($dompdf->output(), 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'attachment; filename="monitoraggio-'.Str::slug($section->name).'-'.Carbon::parse(data_get($session->header, 'sampled_on', now()))->format('Y-m-d').'.pdf"',
+            'Content-Disposition' => 'attachment; filename="monitoraggio-produzione-'.Carbon::parse($sampledOn)->format('Y-m-d').'.pdf"',
         ]);
     }
 
