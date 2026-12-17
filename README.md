@@ -20,6 +20,8 @@ Le sezioni, i reparti e i punti di campionamento sono gestiti da database e non 
 - Fasi di produzione con firme e tracciamento delle operazioni.
 - L'archivio produzione consente di scaricare un PDF unico per sessione, ispirato al MOD 107/N: include i punti attualmente configurati anche quando non campionati e i punti disattivati già campionati. I limiti di allerta e azione restano vuoti perché non sono configurati nell'applicazione.
 - In amministrazione, `Template PDF produzione` permette di generare un modello vuoto con numero e data di revisione. Ogni numero è univoco e il PDF viene conservato nel database: le successive modifiche ai punti non alterano le revisioni archiviate. Le revisioni dei modelli vuoti non vengono automaticamente assegnate ai PDF delle sessioni. Per attivare la funzione eseguire le migrazioni (`php artisan migrate`).
+- L'archivio operatori permette di scaricare un PDF per registrazione, anche storica, ispirato al MOD 107/I. Comprende i punti attivi del reparto e quelli disattivati già campionati.
+- In amministrazione, `Template PDF operatori` genera e archivia revisioni indipendenti del modello vuoto con i nove punti fissi del riferimento. Le revisioni archiviate non vengono automaticamente assegnate ai PDF dei campionamenti, che riportano Rev. 1 del 30.03.2018.
 - Seeder iniziale con sezioni e punti principali derivati dal legacy.
 
 ## Ruoli

@@ -57,6 +57,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_11_19_000001_add_water_analyses_to_sampling_points_table',
             '2026_11_19_000002_add_water_analysis_results_to_check_points_table',
             '2026_12_10_000001_create_production_pdf_revisions_table',
+            '2026_12_17_000001_create_operator_pdf_revisions_table',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
@@ -1247,6 +1248,128 @@ class SamplingSessionPhaseTest extends TestCase
         }
     }
 
+    public function test_admin_archives_immutable_blank_operator_pdf_revisions(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $reportData = null;
+        app('view')->composer('monitoraggi.pdf.operator-check', function ($view) use (&$reportData): void {
+            $reportData = $view->getData();
+        });
+        $url = route('monitoraggi.operator-pdf-revisions.store');
+        $this->actingAs($operator)->post($url, ['revision' => 1, 'revision_date' => '2018-03-30'])->assertForbidden();
+        $this->actingAs($admin)->get(route('monitoraggi.index', ['view' => 'template-operatori', 'env' => 'operatori']))
+            ->assertOk()->assertSee('Nessuna revisione registrata.');
+        $this->post($url, ['revision' => 1, 'revision_date' => '2018-03-30'])
+            ->assertRedirect(route('monitoraggi.index', ['view' => 'template-operatori', 'env' => 'operatori']))
+            ->assertSessionHasNoErrors();
+
+        $html = view('monitoraggi.pdf.operator-check', $reportData)->render();
+        $this->assertStringContainsString('Rev. 1 del 30.03.2018', $html);
+        foreach (['Mano destra (1)', 'Mano sinistra (2)', 'Mascherina (3)', 'Petto (4)', 'Avambraccio destro (5)', 'Avambraccio sinistro (6)', 'Ginocchio destro (7)', 'Ginocchio sinistro (8)', 'Controllo negativo'] as $point) {
+            $this->assertStringContainsString($point, $html);
+        }
+        $record = DB::table('operator_pdf_revisions')->where('revision', 1)->first();
+        $this->assertNotNull($record);
+        $pdf = base64_decode($record->pdf_base64, true);
+        $this->assertStringStartsWith('%PDF-', $pdf);
+        $download = route('monitoraggi.operator-pdf-revisions.download', $record->id);
+        $this->get($download)->assertOk()->assertHeader('content-type', 'application/pdf');
+        $this->assertSame($pdf, $this->get($download)->getContent());
+        $this->get(route('monitoraggi.index', ['view' => 'template-operatori']))->assertSee($download, false);
+        $this->post($url, ['revision' => 1, 'revision_date' => '2018-03-31'])->assertSessionHasErrors('revision');
+        $this->post($url, ['revision' => -1, 'revision_date' => 'invalid'])->assertSessionHasErrors(['revision', 'revision_date']);
+        $this->post($url, ['revision' => 2, 'revision_date' => '2018-03-31'])->assertSessionHasNoErrors();
+        $this->assertSame($pdf, $this->get($download)->getContent());
+        $this->actingAs($operator)->get($download)->assertForbidden();
+    }
+
+    public function test_operator_check_pdf_displays_configured_points_and_separate_results(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+        $sampledOperator = SamplingOperator::query()->create(['name' => 'Operatore campionato prova']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'operatori-pdf',
+            'name' => 'Operatori - Slide',
+            'environment' => 'operatori',
+            'is_active' => true,
+        ]);
+        $point = $section->samplingPoints()->create(['legacy_code' => '1', 'title' => 'Mano destra', 'sample_kind' => 'surface_contact']);
+        $emptyPoint = $section->samplingPoints()->create(['legacy_code' => '2', 'title' => 'Mano sinistra', 'sample_kind' => 'surface_contact']);
+        $inactivePoint = $section->samplingPoints()->create(['legacy_code' => '3', 'title' => 'Mascherina', 'sample_kind' => 'surface_contact', 'is_active' => false]);
+        $section->samplingPoints()->create(['title' => 'Punto inattivo', 'sample_kind' => 'surface_contact', 'is_active' => false]);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(),
+            'environment' => 'operatori',
+            'header' => ['sampled_on' => '2026-11-24'],
+            'created_by_user_id' => $operator->id,
+            'closed_at' => '2026-11-30 10:00:00',
+            'closed_by_user_id' => $admin->id,
+        ]);
+        $check = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $section->id,
+            'sampling_session_id' => $session->id,
+            'sampled_operator_id' => $sampledOperator->id,
+            'operator_uniform' => 'Tuta blu',
+            'product_batch' => 'LOT-PRODOTTO',
+            'media_lot' => 'LOT-PIASTRE',
+            'cq_operator_name' => 'CQ prova',
+            'sampled_on' => '2026-11-24',
+            'incubation_started_on' => '2026-11-25',
+            'first_reading_on' => '2026-11-27',
+            'second_reading_on' => '2026-11-29',
+            'notes' => 'Nota generale',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $result = $check->pointResults()->create(['sampling_point_id' => $point->id, 'notes' => 'Nota punto']);
+        $result->readings()->createMany([
+            ['reading_number' => 1, 'cfu_count' => 0],
+            ['reading_number' => 2, 'cfu_count' => 3],
+            ['reading_number' => 3, 'cfu_count' => 4],
+        ]);
+        $check->pointResults()->create(['sampling_point_id' => $inactivePoint->id, 'first_cfu_count' => 5]);
+        $check->phaseStates()->create(['phase' => 'reading_1', 'signed_by_user_id' => $operator->id, 'signed_at' => '2026-11-27 10:00:00']);
+        $check->phaseStates()->create(['phase' => 'reading_2', 'signed_by_user_id' => $admin->id, 'signed_at' => '2026-11-29 10:00:00', 'reopened_at' => '2026-11-30 09:00:00']);
+
+        $reportData = null;
+        app('view')->composer('monitoraggi.pdf.operator-check', function ($view) use (&$reportData): void {
+            $reportData = $view->getData();
+        });
+        $this->actingAs($operator)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'operatori']))
+            ->assertOk()->assertSee(route('monitoraggi.checks.operator-pdf', $check), false);
+        $this->get(route('monitoraggi.checks.operator-pdf', $check))
+            ->assertOk()->assertHeader('content-type', 'application/pdf')->assertSee('%PDF-', false);
+        $html = view('monitoraggi.pdf.operator-check', $reportData)->render();
+        foreach (['Operatore campionato prova', 'Tuta blu', 'Slide', 'LOT-PRODOTTO', 'LOT-PIASTRE', 'CQ prova', '24.11.2026', '25.11.2026', '27.11.2026', '29.11.2026', '30.11.2026', 'Nota generale', 'Nota punto', $operator->name, $admin->name, 'Lettura 3: 4'] as $value) {
+            $this->assertStringContainsString($value, $html);
+        }
+        $this->assertStringNotContainsString('Punto inattivo', $html);
+        $document = new \DOMDocument;
+        @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
+        $xpath = new \DOMXPath($document);
+        $row = $xpath->query('//tr[td[contains(text(),"Mano destra")]]')->item(0);
+        $this->assertSame('0', trim($xpath->query('./td[2]', $row)->item(0)->textContent));
+        $this->assertStringContainsString('3', $xpath->query('./td[3]', $row)->item(0)->textContent);
+        $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Mano sinistra (2)"]]'));
+        $this->assertSame('5', trim($xpath->query('//tr[td[normalize-space()="Mascherina (3)"]]/td[2]')->item(0)->textContent));
+        $this->assertSame('', trim($xpath->query('//tr[td[normalize-space()="Firma Operatore:"]]/td[3]')->item(0)->textContent));
+
+        $otherSection = MonitoringSection::query()->create(['code' => 'other-pdf', 'name' => 'Produzione', 'environment' => 'produzione']);
+        $otherCheck = MicrobiologicalCheck::query()->create(['monitoring_section_id' => $otherSection->id, 'sampled_on' => '2026-11-24', 'created_by_user_id' => $operator->id]);
+        $this->get(route('monitoraggi.checks.operator-pdf', $otherCheck))->assertNotFound();
+        $legacy = MicrobiologicalCheck::query()->create(['monitoring_section_id' => $section->id, 'sampled_on' => '2026-11-23', 'created_by_user_id' => $operator->id]);
+        $legacy->phaseStates()->create(['phase' => 'responsible', 'signed_by_user_id' => $admin->id, 'signed_at' => '2026-11-30 10:00:00']);
+        $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'operatori']))
+            ->assertOk()->assertSee(route('monitoraggi.checks.operator-pdf', $legacy), false);
+        $this->get(route('monitoraggi.checks.operator-pdf', $legacy))->assertOk()->assertSee('%PDF-', false);
+        $legacyHtml = view('monitoraggi.pdf.operator-check', $reportData)->render();
+        $this->assertStringContainsString('30.11.2026', $legacyHtml);
+        $this->assertStringContainsString($admin->name, $legacyHtml);
+        $check->delete();
+        $this->get(route('monitoraggi.checks.operator-pdf', $check->id))->assertNotFound();
+    }
+
     public function test_admin_archives_immutable_blank_production_pdf_revisions(): void
     {
         $admin = User::factory()->create(['role' => 'admin']);
@@ -1267,6 +1390,12 @@ class SamplingSessionPhaseTest extends TestCase
             'title' => 'Punto disattivato',
             'sample_kind' => 'surface_contact',
             'is_active' => false,
+        ]);
+        $sporeDepartment = $section->departments()->create(['code' => 'controlli_spore', 'name' => 'Controlli Spore']);
+        $section->samplingPoints()->create([
+            'title' => 'Controllo negativo sporigeni',
+            'monitoring_department_id' => $sporeDepartment->id,
+            'sample_kind' => 'air_active',
         ]);
         $otherSection = MonitoringSection::query()->create([
             'code' => 'pdf-water',
@@ -1309,6 +1438,8 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertStringNotContainsString('LOTTO-RISERVATO', $html);
         $this->assertStringNotContainsString('999', $html);
         $this->assertStringNotContainsString('24.11.2026', $html);
+        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $html);
+        $this->assertStringNotContainsString('<td>Operatore:</td>', $html);
         $this->assertCount(0, $reportData['checks']);
         $first = DB::table('production_pdf_revisions')->where('revision', 7)->first();
         $this->assertNotNull($first);
@@ -1403,6 +1534,35 @@ class SamplingSessionPhaseTest extends TestCase
             'title' => 'Punto aria senza risultati',
             'sample_kind' => 'air_active',
         ]);
+        $controlSection = MonitoringSection::query()->create([
+            'code' => 'controlli-negativi',
+            'name' => 'Controlli negativi',
+            'environment' => 'produzione',
+            'is_active' => true,
+        ]);
+        $controls = $controlSection->departments()->create(['code' => 'controlli', 'name' => 'Controlli']);
+        $sporeControls = $controlSection->departments()->create(['code' => 'controlli_spore', 'name' => 'Controlli Spore']);
+        $airControl = $controlSection->samplingPoints()->create([
+            'legacy_code' => 'Controllo negativo',
+            'title' => 'Controllo negativo aria',
+            'monitoring_department_id' => $controls->id,
+            'sample_kind' => 'air_active',
+        ]);
+        $sporeControl = $controlSection->samplingPoints()->create([
+            'legacy_code' => 'Controllo negativo',
+            'title' => 'Controllo negativo sporigeni',
+            'monitoring_department_id' => $sporeControls->id,
+            'sample_kind' => 'air_active',
+            'is_active' => false,
+        ]);
+        $controlCheck = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $controlSection->id,
+            'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-11-24',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $controlCheck->pointResults()->create(['sampling_point_id' => $airControl->id, 'first_cfu_count' => 1]);
+        $controlCheck->pointResults()->create(['sampling_point_id' => $sporeControl->id, 'first_cfu_count' => 2]);
         $swabSection = MonitoringSection::query()->create([
             'code' => 'swab',
             'name' => 'Reparto swab non campionato',
@@ -1467,6 +1627,20 @@ class SamplingSessionPhaseTest extends TestCase
         $document = new \DOMDocument;
         @$document->loadHTML('<?xml encoding="UTF-8">'.$html);
         $xpath = new \DOMXPath($document);
+        $this->assertCount(1, $xpath->query('//table[@class="session-header"]//td[normalize-space()="Operatore CQ:"]'));
+        $this->assertCount(0, $xpath->query('//table[@class="session-header"]//td[normalize-space()="Operatore:"]'));
+        $this->assertStringContainsString('CQ prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
+        $this->assertStringNotContainsString('Operatore prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
+        $airControlRow = $xpath->query('//tr[td[normalize-space()="Controllo negativo aria"]]')->item(0);
+        $sporeControlRow = $xpath->query('//tr[td[normalize-space()="Controllo negativo sporigeni"]]')->item(0);
+        $this->assertNotNull($airControlRow);
+        $this->assertNotNull($sporeControlRow);
+        $this->assertSame('1', trim($xpath->query('./td[5]', $airControlRow)->item(0)->textContent));
+        $this->assertSame('2', trim($xpath->query('./td[5]', $sporeControlRow)->item(0)->textContent));
+        $this->assertStringContainsString('LAMINAR FLOW E AMBIENTI', $xpath->query('ancestor::table', $airControlRow)->item(0)->textContent);
+        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $xpath->query('ancestor::table', $sporeControlRow)->item(0)->textContent);
+        $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Controllo negativo aria"]]'));
+        $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Controllo negativo sporigeni"]]'));
         $airRow = $xpath->query('//tr[td[normalize-space()="Punto aria senza risultati"]]')->item(0);
         $this->assertNotNull($airRow);
         $this->assertSame('', trim($xpath->query('./td[3]', $airRow)->item(0)->textContent));

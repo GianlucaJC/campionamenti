@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\MonitoringController;
 use App\Http\Controllers\OperatorCatalogController;
+use App\Http\Controllers\OperatorPdfRevisionController;
 use App\Http\Controllers\ProductionPdfRevisionController;
 use Illuminate\Support\Facades\Route;
 
@@ -31,6 +32,8 @@ Route::middleware(['auth', 'role:admin,operatore'])->group(function () {
     Route::get('/', [MonitoringController::class, 'index'])->name('monitoraggi.index');
     Route::get('/monitoraggi/sessions/{session}/production-pdf', [MonitoringController::class, 'downloadProductionSessionPdf'])
         ->name('monitoraggi.sessions.production-pdf');
+    Route::get('/monitoraggi/checks/{check}/operator-pdf', [MonitoringController::class, 'downloadOperatorCheckPdf'])
+        ->name('monitoraggi.checks.operator-pdf');
 });
 
 // Accessibile solo da operatore (inserimento campionamento)
@@ -49,6 +52,8 @@ Route::middleware(['auth', 'role:operatore'])->group(function () {
 Route::middleware(['auth', 'role:admin'])->group(function () {
     Route::post('/monitoraggi/production-pdf-revisions', [ProductionPdfRevisionController::class, 'store'])->name('monitoraggi.production-pdf-revisions.store');
     Route::get('/monitoraggi/production-pdf-revisions/{revision}', [ProductionPdfRevisionController::class, 'download'])->whereNumber('revision')->name('monitoraggi.production-pdf-revisions.download');
+    Route::post('/monitoraggi/operator-pdf-revisions', [OperatorPdfRevisionController::class, 'store'])->name('monitoraggi.operator-pdf-revisions.store');
+    Route::get('/monitoraggi/operator-pdf-revisions/{revision}', [OperatorPdfRevisionController::class, 'download'])->whereNumber('revision')->name('monitoraggi.operator-pdf-revisions.download');
     Route::post('/monitoraggi/operator-catalog/operators', [OperatorCatalogController::class, 'storeOperator'])->name('monitoraggi.operator-catalog.operators.store');
     Route::delete('/monitoraggi/operator-catalog/operators', [OperatorCatalogController::class, 'deleteOperator'])->name('monitoraggi.operator-catalog.operators.delete');
     Route::post('/monitoraggi/operator-catalog/uniforms', [OperatorCatalogController::class, 'storeUniform'])->name('monitoraggi.operator-catalog.uniforms.store');

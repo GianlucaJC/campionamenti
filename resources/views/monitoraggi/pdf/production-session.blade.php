@@ -16,6 +16,18 @@
         }
     }
     $checksBySection = $checks->groupBy('monitoring_section_id');
+    $isSporeControl = static fn ($point) => $point->sample_kind === 'air_active' && $point->department?->code === 'controlli_spore';
+    $hasSporeControl = $sections->contains(function ($section) use ($checksBySection, $isSporeControl) {
+        $results = $checksBySection->get($section->id, collect())->flatMap->pointResults;
+
+        return $section->samplingPoints->contains(fn ($point) => $isSporeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
+    });
+    if ($hasSporeControl) {
+        $groups['spore_control'] = ['title' => 'CONTROLLO NEGATIVO SPORIGENI', 'unit' => 'UFC/m³'];
+    }
+    $belongsToGroup = static fn ($point, $kind) => $kind === 'spore_control'
+        ? $isSporeControl($point)
+        : $point->sample_kind === $kind && ! $isSporeControl($point);
     $readingValue = static function ($result, int $number, bool $swab) {
         if (! $result) {
             return null;
@@ -79,7 +91,6 @@
     <table class="session-header">
         <tr><td class="label">Data prelievo/Inizio incubazione:</td><td>{{ $formatDate(data_get($header, 'sampled_on', $firstCheck?->sampled_on)) }}</td><td>{{ $formatDate(data_get($header, 'incubation_started_on', $firstCheck?->incubation_started_on)) }}</td></tr>
         <tr><td>Operatore CQ:</td><td colspan="2">{{ data_get($header, 'cq_operator_name', $firstCheck?->cq_operator_name) }}</td></tr>
-        <tr><td>Operatore:</td><td colspan="2">{{ data_get($header, 'operator_name', $firstCheck?->operator_name) }}</td></tr>
         <tr><td>Lotto piastre:</td><td colspan="2">{{ data_get($header, 'media_lot', $firstCheck?->media_lot) }}</td></tr>
         <tr><td>Lotto provette:</td><td colspan="2">{{ data_get($header, 'swab_lot', $firstCheck?->swab_lot) }}</td></tr>
     </table>
@@ -114,14 +125,14 @@
                     @php
                         $sectionChecks = $checksBySection->get($section->id, collect());
                         $results = $sectionChecks->flatMap->pointResults;
-                        $points = $section->samplingPoints->filter(fn ($point) => $point->sample_kind === $kind && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
+                        $points = $section->samplingPoints->filter(fn ($point) => $belongsToGroup($point, $kind) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
                     @endphp
                     @if ($points->isNotEmpty())
                         @php $hasPoints = true; @endphp
                         <tr><td colspan="{{ $swab ? 6 : 8 }}" class="section-heading">{{ $section->name }}</td></tr>
                         @foreach ($points as $point)
                             @php
-                                $hasControl = $hasControl || str_contains(mb_strtolower($point->title), 'controllo negativo');
+                                $hasControl = $hasControl || $isSporeControl($point) || str_contains(mb_strtolower($point->title), 'controllo negativo');
                                 $pointResults = $results->where('sampling_point_id', $point->id);
                                 if ($pointResults->isEmpty()) {
                                     $pointResults = collect([null]);
@@ -172,7 +183,7 @@
             </tbody>
         </table>
         @php
-            $summaryChecks = $checks->filter(fn ($check) => $sections->firstWhere('id', $check->monitoring_section_id)?->samplingPoints->contains('sample_kind', $kind)
+            $summaryChecks = $checks->filter(fn ($check) => $sections->firstWhere('id', $check->monitoring_section_id)?->samplingPoints->contains(fn ($point) => $belongsToGroup($point, $kind))
                 && (filled($check->first_reading_on) || filled($check->second_reading_on)
                     || $check->phaseIsSigned('reading_1') || $check->phaseIsSigned('reading_2')
                     || filled($check->first_reading_completed_signature) || filled($check->second_reading_completed_signature)));
