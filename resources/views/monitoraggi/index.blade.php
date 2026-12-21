@@ -612,6 +612,11 @@
             resize: vertical;
         }
 
+        .table-scroll .sampling-field-protected {
+            background: #f0ece7;
+            cursor: not-allowed;
+        }
+
         .table-scroll {
             overflow-x: auto;
             border: 1px solid #d6c8b6;
@@ -1957,6 +1962,14 @@
                         <label for="session_reopening_reason">Motivazione riapertura</label>
                         <textarea id="session_reopening_reason" name="reopening_reason" maxlength="1000"></textarea>
                     </div>
+                    @if ($productionPhase === 'sampling' && $samplingFieldLocksByCheck->isNotEmpty())
+                        <div class="field">
+                            <label for="sampling_correction_reason">Motivazione correzione dati salvati</label>
+                            <textarea id="sampling_correction_reason" name="correction_reason" maxlength="1000">{{ old('correction_reason') }}</textarea>
+                            <span class="hint">Per modificare un dato salvato, indica la motivazione e abilita le correzioni. Solo chi ha salvato il dato può modificarlo.</span>
+                            <button type="button" class="soft-btn" data-enable-sampling-corrections>Abilita correzioni</button>
+                        </div>
+                    @endif
                     <button type="submit" data-session-save>Salva {{ $productionPhases[$productionPhase] }}</button>
                     <button type="submit" name="sign_phase" value="1" data-session-sign>Firma {{ $productionPhases[$productionPhase] }} per tutti</button>
                     <button type="submit" name="reopen_phase" value="1" data-session-reopen hidden>Riapri {{ $productionPhases[$productionPhase] }} per tutti</button>
@@ -2004,6 +2017,17 @@
                     $isEditingSection = filled($sectionCheck);
                     $headerCheck = $sectionCheck ?: ($samplingSession ? (object) $samplingSession->header : null);
                     $editingPointResults = $sectionCheck ? $sectionCheck->pointResults->keyBy('sampling_point_id') : collect();
+                    $samplingLocks = $samplingFieldLocksByCheck->get($sectionCheck?->id, collect())
+                        ->map(function ($lock) use ($editingPointResults) {
+                            $value = data_get($editingPointResults->get($lock->sampling_point_id), $lock->field);
+                            if ($value !== null && in_array($lock->field, ['sampled_at', 'exposure_ended_at'], true)) {
+                                $value = substr((string) $value, 0, 5);
+                            }
+                            if ($value !== null && $lock->field === 'is_operational') {
+                                $value = $value ? '1' : '0';
+                            }
+                            return ['point' => $lock->sampling_point_id, 'field' => $lock->field, 'owner' => $lock->saved_by_user_id, 'value' => $value];
+                        })->values();
                     if ($currentReadingNumber) {
                         $groupedPoints = $groupedPoints->map(fn ($points) => $points->filter(
                             fn ($point) => $editingPointResults->has($point->id)
@@ -2300,7 +2324,7 @@
                         @endif
 
                         @if ($currentEnvironment === 'clean_room' && auth()->user()?->isOperatore() && $currentView === 'nuovo')
-                            <form class="sampling-section-form" @if ($sectionSupportsProductionPhase && ! $productionPhaseLocked) data-batch-section-id="{{ $section->id }}" @endif @if ($sectionSupportsProductionPhase && $productionPhaseReopenable) data-batch-reopen-section-id="{{ $section->id }}" @endif action="{{ $isEditingSection ? route('monitoraggi.checks.update', [$section, $sectionCheck]) : route('monitoraggi.checks.store', $section) }}" method="POST">
+                            <form class="sampling-section-form" @if ($productionPhase === 'sampling') data-sampling-locks="{{ $samplingLocks->toJson() }}" @endif @if ($sectionSupportsProductionPhase && ! $productionPhaseLocked) data-batch-section-id="{{ $section->id }}" @endif @if ($sectionSupportsProductionPhase && $productionPhaseReopenable) data-batch-reopen-section-id="{{ $section->id }}" @endif action="{{ $isEditingSection ? route('monitoraggi.checks.update', [$section, $sectionCheck]) : route('monitoraggi.checks.store', $section) }}" method="POST">
                                 @csrf
                                 @if ($isEditingSection)
                                     @method('PATCH')
@@ -2429,7 +2453,7 @@
 
                             </form>
                         @elseif (auth()->user()?->isOperatore() && $currentView === 'nuovo')
-                            <form class="sampling-section-form" @if ($sectionSupportsProductionPhase && ! $productionPhaseLocked) data-batch-section-id="{{ $section->id }}" @endif @if ($sectionSupportsProductionPhase && $productionPhaseReopenable) data-batch-reopen-section-id="{{ $section->id }}" @endif action="{{ $isEditingSection ? route('monitoraggi.checks.update', [$section, $sectionCheck]) : route('monitoraggi.checks.store', $section) }}" method="POST">
+                            <form class="sampling-section-form" @if ($currentEnvironment === 'produzione' && $productionPhase === 'sampling') data-sampling-locks="{{ $samplingLocks->toJson() }}" @endif @if ($sectionSupportsProductionPhase && ! $productionPhaseLocked) data-batch-section-id="{{ $section->id }}" @endif @if ($sectionSupportsProductionPhase && $productionPhaseReopenable) data-batch-reopen-section-id="{{ $section->id }}" @endif action="{{ $isEditingSection ? route('monitoraggi.checks.update', [$section, $sectionCheck]) : route('monitoraggi.checks.store', $section) }}" method="POST">
                                 @csrf
                                 @if ($isEditingSection)
                                     @method('PATCH')
@@ -3326,6 +3350,63 @@
             sampleKindSelect.addEventListener('change', syncSampleSettings);
             syncSampleSettings();
         });
+
+        var samplingCorrectionButton = document.querySelector('[data-enable-sampling-corrections]');
+        if (samplingCorrectionButton) {
+            var samplingCorrectionReason = document.querySelector('#sampling_correction_reason');
+            var samplingLockedControls = [];
+            var currentUserId = @json(auth()->id());
+
+            document.querySelectorAll('[data-sampling-locks][data-batch-section-id]').forEach(function (form) {
+                JSON.parse(form.dataset.samplingLocks).forEach(function (lock) {
+                    var name = 'points[' + lock.point + '][' + lock.field + ']';
+                    var control = Array.from(form.elements).find(function (element) { return element.name === name; });
+                    if (!control) {
+                        return;
+                    }
+
+                    control.value = lock.value === null ? '' : String(lock.value);
+                    control.title = 'Dato salvato: modificabile solo da chi lo ha inserito, indicando una motivazione.';
+                    control.classList.add('sampling-field-protected');
+                    var mirror = null;
+                    if (control.tagName === 'SELECT') {
+                        mirror = document.createElement('input');
+                        mirror.type = 'hidden';
+                        mirror.name = control.name;
+                        mirror.value = control.value;
+                        control.insertAdjacentElement('afterend', mirror);
+                        control.disabled = true;
+                    } else {
+                        control.readOnly = true;
+                    }
+                    samplingLockedControls.push({ control: control, mirror: mirror, owner: lock.owner });
+                });
+            });
+
+            samplingCorrectionButton.addEventListener('click', function () {
+                if (!samplingCorrectionReason.value.trim()) {
+                    samplingCorrectionReason.focus();
+                    samplingCorrectionReason.setCustomValidity('Indica la motivazione della correzione.');
+                    samplingCorrectionReason.reportValidity();
+                    samplingCorrectionReason.setCustomValidity('');
+                    return;
+                }
+
+                samplingLockedControls.forEach(function (locked) {
+                    if (Number(locked.owner) !== Number(currentUserId) || locked.owner === null) {
+                        return;
+                    }
+                    if (locked.mirror) {
+                        locked.mirror.remove();
+                        locked.control.disabled = false;
+                    } else {
+                        locked.control.readOnly = false;
+                    }
+                    locked.control.title = '';
+                    locked.control.classList.remove('sampling-field-protected');
+                });
+            });
+        }
 
         document.querySelectorAll('[data-production-operational]').forEach(function (operationalSelect) {
             var row = operationalSelect.closest('tr');

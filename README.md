@@ -42,6 +42,8 @@ Dal pannello admin, il parametro richiesto dipende dal tipo di campionamento:
 
 Il sistema salva solo il parametro compatibile con il tipo selezionato.
 
+Nella fase di campionamento di Produzione, Clean room e Operatori, i valori dei punti salvati dopo l'attivazione sono bloccati per singolo campo. Chi li ha salvati puo indicare una motivazione e abilitare la correzione; le modifiche sono registrate e consultabili dall'admin nei tracciamenti. I valori preesistenti vengono protetti solo se modificati e salvati dopo l'attivazione; le letture non sono interessate. Le firme e riaperture delle fasi restano indipendenti. Per attivare la funzione eseguire le migrazioni (`php artisan migrate`).
+
 Per ogni punto l'admin puo impostare limiti di allerta e azione come testo facoltativo. I PDF produzione e operatori riportano i limiti attualmente configurati, anche per sessioni precedenti; le revisioni dei modelli già archiviate restano invariate. Per abilitare i campi eseguire le migrazioni (`php artisan migrate`).
 
 Per i punti Acque l'admin puo indicare il locale e selezionare Aspetto, pH, R2A, Coliformi, Pseudomonas ed Enterococchi. Le analisi sono tutte selezionate per i nuovi punti e per quelli preesistenti senza configurazione; e possibile deselezionarle anche tutte. L'operatore vede solo le analisi abilitate: il risultato UFC/ml e calcolato dividendo per 100 le UFC/piastra per R2A o le UFC confermate per le altre analisi. Le date di fine incubazione sono registrate per punto e analisi. I risultati storici UFC/100 ml rimangono separati.

@@ -216,6 +216,7 @@ class MonitoringController extends Controller
         $archiveChecks = collect();
         $archiveChecksBySession = collect();
         $archiveSessionChecks = collect();
+        $archiveSamplingCorrectionsByCheck = collect();
         $archiveSessions = collect();
         $editingCheck = null;
         if ($currentView === 'archivio') {
@@ -330,6 +331,20 @@ class MonitoringController extends Controller
                 ->when($request->user()?->isAdmin(), fn ($query) => $query->with('phaseLogs.performedBy'))
                 ->orderBy('id')->get();
             $archiveSessionChecks = $allSessionChecks->groupBy('sampling_session_id');
+            if ($request->user()?->isAdmin()) {
+                $checkIds = $archiveChecksBySession->flatten()->pluck('id')->merge($allSessionChecks->pluck('id'))->unique();
+                $archiveSamplingCorrectionsByCheck = DB::table('sampling_field_corrections as corrections')
+                    ->join('sampling_field_locks as locks', 'locks.id', '=', 'corrections.sampling_field_lock_id')
+                    ->join('sampling_points as points', 'points.id', '=', 'locks.sampling_point_id')
+                    ->leftJoin('users', 'users.id', '=', 'corrections.corrected_by_user_id')
+                    ->whereIn('locks.microbiological_check_id', $checkIds)
+                    ->select('locks.microbiological_check_id', 'locks.field', 'points.title as point_title',
+                        'users.name as user_name', 'corrections.corrected_by_user_id', 'corrections.old_value',
+                        'corrections.new_value', 'corrections.reason', 'corrections.created_at')
+                    ->orderByDesc('corrections.created_at')
+                    ->orderByDesc('corrections.id')
+                    ->get()->groupBy('microbiological_check_id');
+            }
         }
 
         $editingCheckId = $request->query('edit_check');
@@ -356,6 +371,7 @@ class MonitoringController extends Controller
         }
 
         $sessionChecksBySection = collect();
+        $samplingFieldLocksByCheck = collect();
         $hasDeletedSessionSections = false;
         if ($currentView === 'nuovo' && $samplingSessionId && $samplingSession) {
             $sessionChecksBySection = MicrobiologicalCheck::query()
@@ -363,6 +379,10 @@ class MonitoringController extends Controller
                 ->where('sampling_session_id', $samplingSessionId)
                 ->get()
                 ->keyBy('monitoring_section_id');
+            $samplingFieldLocksByCheck = DB::table('sampling_field_locks')
+                ->whereIn('microbiological_check_id', $sessionChecksBySection->pluck('id'))
+                ->get()
+                ->groupBy('microbiological_check_id');
 
             if ($sessionChecksBySection->isEmpty() && $this->sessionHasOnlyDeletedChecks($samplingSessionId)) {
                 $hasDeletedSessionSections = true;
@@ -530,6 +550,7 @@ class MonitoringController extends Controller
             'archiveChecks' => $archiveChecks,
             'archiveChecksBySession' => $archiveChecksBySession,
             'archiveSessionChecks' => $archiveSessionChecks,
+            'archiveSamplingCorrectionsByCheck' => $archiveSamplingCorrectionsByCheck,
             'archiveSessions' => $archiveSessions,
             'archiveFrom' => $archiveFrom,
             'archiveTo' => $archiveTo,
@@ -538,6 +559,7 @@ class MonitoringController extends Controller
             'archiveReadingsOnly' => $archiveReadingsOnly,
             'editingCheck' => $editingCheck,
             'sessionChecksBySection' => $sessionChecksBySection,
+            'samplingFieldLocksByCheck' => $samplingFieldLocksByCheck,
             'hasDeletedSessionSections' => $hasDeletedSessionSections,
             'samplingSessionId' => $samplingSessionId,
             'samplingSession' => $samplingSession,
@@ -661,6 +683,11 @@ class MonitoringController extends Controller
                 ->lockForUpdate()->get();
             foreach ($existingChecks as $existingCheck) {
                 $this->ensureCheckIsOpen($existingCheck);
+            }
+            if ($isPhasedEnvironment && $existingChecks->isNotEmpty()) {
+                throw ValidationException::withMessages([
+                    'sampling_session_id' => 'Esiste già un campionamento per questa sezione nella sessione.',
+                ]);
             }
             $check = MicrobiologicalCheck::query()->create([
                 'monitoring_section_id' => $section->id,
@@ -833,6 +860,7 @@ class MonitoringController extends Controller
             'sign_phase' => ['nullable', 'boolean'],
             'reopen_phase' => ['nullable', 'boolean'],
             'reopening_reason' => ['required_if:reopen_phase,1', 'nullable', 'string', 'max:1000'],
+            'correction_reason' => ['nullable', 'string', 'max:1000'],
         ])['entry_phase'];
         $checksInput = $request->input('checks');
         $isReopening = $request->boolean('reopen_phase');
@@ -929,6 +957,7 @@ class MonitoringController extends Controller
                         'sign_phase' => $request->boolean('sign_phase'),
                         'reopen_phase' => $isReopening,
                         'reopening_reason' => $request->input('reopening_reason'),
+                        'correction_reason' => $request->input('correction_reason'),
                     ],
                     $session->header
                 ));
@@ -1326,6 +1355,7 @@ class MonitoringController extends Controller
             'save_header' => ['nullable', 'boolean'],
             'reopen_phase' => ['nullable', 'boolean'],
             'reopening_reason' => ['nullable', 'string', 'max:1000'],
+            'correction_reason' => ['nullable', 'string', 'max:1000'],
             'sampling_session_id' => ['nullable', 'uuid'],
             'facility_name' => ['nullable', 'string', 'max:120'],
             'sampled_on' => ['required', 'date'],
@@ -1743,6 +1773,12 @@ class MonitoringController extends Controller
      */
     private function persistCheck(MicrobiologicalCheck $check, array $data, $pointCollection): void
     {
+        if ($this->isPhasedEnvironment($check->section) && empty($data['entry_phase'])) {
+            throw ValidationException::withMessages(['entry_phase' => 'Seleziona la fase di campionamento o lettura.']);
+        }
+        $protectSampling = ($data['entry_phase'] ?? null) === 'sampling'
+            && $this->isPhasedEnvironment($check->section);
+        $previousSamplingValues = $protectSampling ? $this->samplingFieldValues($check) : [];
         $checkPayload = array_merge($this->checkHeaderPayload($data), [
             'notes' => $data['notes'] ?? null,
         ]);
@@ -1811,7 +1847,11 @@ class MonitoringController extends Controller
                 continue;
             }
 
-            if (! $hasValue && ! $isOperatorSampling && (! $isWater || ! $existingResult || $pointInput === [])) {
+            if ($isOperatorSampling && $existingResult && $pointInput === []) {
+                continue;
+            }
+
+            if (! $hasValue && ! $isOperatorSampling && ! ($protectSampling && $existingResult && $pointInput !== []) && (! $isWater || ! $existingResult || $pointInput === [])) {
                 if ($existingResult && empty($data['entry_phase']) && ! $isWater) {
                     $existingResult->delete();
                 }
@@ -1939,6 +1979,80 @@ class MonitoringController extends Controller
             }
 
             $touchedPointIds[] = $point->id;
+        }
+
+        if ($protectSampling) {
+            $this->protectSamplingChanges($check, $previousSamplingValues, $data, $pointCollection);
+        }
+    }
+
+    private function samplingFieldValues(MicrobiologicalCheck $check): array
+    {
+        $values = [];
+        foreach ($check->pointResults()->get() as $result) {
+            foreach (['sampled_at', 'exposure_ended_at', 'is_operational', 'product_lot'] as $field) {
+                $value = $result->getRawOriginal($field);
+                if ($value !== null && in_array($field, ['sampled_at', 'exposure_ended_at'], true)) {
+                    $value = substr((string) $value, 0, 5);
+                }
+                $values[$result->sampling_point_id][$field] = $value === null ? null : (string) $value;
+            }
+        }
+
+        return $values;
+    }
+
+    private function protectSamplingChanges(MicrobiologicalCheck $check, array $previous, array $data, $pointCollection): void
+    {
+        $current = $this->samplingFieldValues($check);
+        $locks = DB::table('sampling_field_locks')->where('microbiological_check_id', $check->id)->get()
+            ->keyBy(fn ($lock) => $lock->sampling_point_id.':'.$lock->field);
+        $userId = (int) Auth::id();
+
+        foreach ($current as $pointId => $fields) {
+            foreach ($fields as $field => $newValue) {
+                $oldValue = $previous[$pointId][$field] ?? null;
+                if ($oldValue === $newValue) {
+                    continue;
+                }
+
+                $lock = $locks->get($pointId.':'.$field);
+                if ($lock) {
+                    if ((int) $lock->saved_by_user_id !== $userId) {
+                        $pointName = $pointCollection->firstWhere('id', $pointId)?->title ?? "Punto #{$pointId}";
+                        $fieldName = [
+                            'sampled_at' => 'ora campionamento',
+                            'exposure_ended_at' => 'ora chiusura',
+                            'is_operational' => 'stato operativo',
+                            'product_lot' => 'lotto prodotto',
+                        ][$field];
+                        throw ValidationException::withMessages([
+                            'correction_reason' => "{$pointName} ({$fieldName}): solo l’operatore che ha salvato il dato può modificarlo.",
+                        ]);
+                    }
+                    $reason = trim($data['correction_reason'] ?? '');
+                    if ($reason === '') {
+                        throw ValidationException::withMessages(['correction_reason' => 'Indica la motivazione della modifica dei dati salvati.']);
+                    }
+                    DB::table('sampling_field_corrections')->insert([
+                        'sampling_field_lock_id' => $lock->id,
+                        'corrected_by_user_id' => $userId,
+                        'old_value' => $oldValue,
+                        'new_value' => $newValue,
+                        'reason' => $reason,
+                        'created_at' => now(),
+                    ]);
+                } elseif ($newValue !== null && $newValue !== '') {
+                    DB::table('sampling_field_locks')->insert([
+                        'microbiological_check_id' => $check->id,
+                        'sampling_point_id' => $pointId,
+                        'field' => $field,
+                        'saved_by_user_id' => $userId,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+            }
         }
     }
 

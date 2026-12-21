@@ -59,6 +59,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_12_10_000001_create_production_pdf_revisions_table',
             '2026_12_17_000001_create_operator_pdf_revisions_table',
             '2026_12_21_000001_add_limits_to_sampling_points_table',
+            '2026_12_21_000002_create_sampling_field_locks',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
@@ -1089,6 +1090,224 @@ class SamplingSessionPhaseTest extends TestCase
             "points.{$point->id}.r2a_incubation_finished_on",
         ]);
         $this->assertDatabaseCount('microbiological_checks', 0);
+    }
+
+    public function test_saved_sampling_fields_require_their_author_and_a_reason_to_change(): void
+    {
+        $author = User::factory()->create(['role' => 'operatore']);
+        $other = User::factory()->create(['role' => 'operatore']);
+
+        foreach (['produzione', 'clean_room'] as $environment) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'locked-'.$environment,
+                'name' => 'Reparto '.$environment,
+                'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'is_active' => true,
+            ]);
+            $point = $section->samplingPoints()->create([
+                'title' => 'Nuovo punto', 'sample_kind' => 'air_passive', 'is_active' => true,
+            ]);
+            $legacyPoint = $section->samplingPoints()->create([
+                'title' => 'Punto precedente', 'sample_kind' => 'air_passive', 'is_active' => true,
+            ]);
+            $session = SamplingSession::query()->create([
+                'id' => (string) Str::uuid(), 'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'header' => ['sampled_on' => '2026-09-14'], 'created_by_user_id' => $author->id,
+            ]);
+            $check = MicrobiologicalCheck::query()->create([
+                'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
+                'sampled_on' => '2026-09-14', 'created_by_user_id' => $author->id,
+            ]);
+            $check->pointResults()->create(['sampling_point_id' => $legacyPoint->id, 'sampled_at' => '08:00:15']);
+            $url = route('monitoraggi.sessions.phase.update', $session);
+            $payload = [
+                'entry_phase' => 'sampling',
+                'checks' => [$section->id => ['points' => [
+                    $point->id => ['sampled_at' => '09:00'],
+                    $legacyPoint->id => ['sampled_at' => '08:00'],
+                ]]],
+            ];
+            $this->actingAs($author)->post($url, $payload)->assertSessionHasNoErrors();
+            $this->assertDatabaseHas('sampling_field_locks', [
+                'microbiological_check_id' => $check->id, 'sampling_point_id' => $point->id,
+                'field' => 'sampled_at', 'saved_by_user_id' => $author->id,
+            ]);
+            $this->assertDatabaseMissing('sampling_field_locks', [
+                'microbiological_check_id' => $check->id, 'sampling_point_id' => $legacyPoint->id,
+            ]);
+            $response = $this->get(route('monitoraggi.index', [
+                'view' => 'nuovo', 'env' => $environment, 'sub' => $session->sub_environment,
+                'phase' => 'sampling', 'session' => $session->id,
+            ]))->assertOk()->assertSee('Motivazione correzione dati salvati');
+            $document = new \DOMDocument;
+            @$document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+            $xpath = new \DOMXPath($document);
+            $form = $xpath->query('//form[@data-batch-section-id="'.$section->id.'"]')->item(0);
+            $this->assertNotNull($form);
+            $locks = json_decode($form->getAttribute('data-sampling-locks'), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame([['point' => $point->id, 'field' => 'sampled_at', 'owner' => $author->id, 'value' => '09:00']], $locks);
+            $this->post($url, $payload)->assertSessionHasNoErrors();
+
+            $changed = $payload;
+            $changed['checks'][$section->id]['points'][$point->id]['sampled_at'] = '09:30';
+            $this->post($url, $changed)->assertSessionHasErrors('correction_reason');
+            $this->assertSame('09:00', substr($check->pointResults()->where('sampling_point_id', $point->id)->firstOrFail()->sampled_at, 0, 5));
+            $this->patch(route('monitoraggi.checks.update', [$section, $check]), [
+                'points' => [$point->id => ['sampled_at' => '09:30']],
+            ])->assertSessionHasErrors('entry_phase');
+            $this->post(route('monitoraggi.checks.store', $section), [
+                'sampling_session_id' => $session->id, 'entry_phase' => 'sampling',
+                'points' => [$point->id => ['sampled_at' => '09:30']],
+            ])->assertSessionHasErrors('sampling_session_id');
+
+            $changed['correction_reason'] = 'Correzione orario';
+            $this->actingAs($other)->post($url, $changed)->assertSessionHasErrors('correction_reason');
+            $lock = DB::table('sampling_field_locks')->where('microbiological_check_id', $check->id)->where('sampling_point_id', $point->id)->first();
+            $this->assertDatabaseMissing('sampling_field_corrections', ['sampling_field_lock_id' => $lock->id]);
+
+            $this->actingAs($author)->post($url, $changed)->assertSessionHasNoErrors();
+            $correction = DB::table('sampling_field_corrections')->where('sampling_field_lock_id', $lock->id)->first();
+            $this->assertSame('09:00', substr($correction->old_value, 0, 5));
+            $this->assertSame('09:30', substr($correction->new_value, 0, 5));
+            $this->assertSame('Correzione orario', $correction->reason);
+            $this->assertSame($author->id, $correction->corrected_by_user_id);
+            $admin = User::factory()->create(['role' => 'admin']);
+            $this->actingAs($admin)->get(route('monitoraggi.index', [
+                'view' => 'archivio', 'env' => $environment, 'sub' => $session->sub_environment,
+            ]))->assertOk()->assertSee('Correzioni campionamento')->assertSee('Correzione orario')
+                ->assertSee($author->name)->assertSee('Nuovo punto');
+
+            $changed['checks'][$section->id]['points'][$point->id]['sampled_at'] = null;
+            $this->actingAs($author)->post($url, $changed)->assertSessionHasNoErrors();
+            $this->assertNull($check->pointResults()->where('sampling_point_id', $point->id)->firstOrFail()->sampled_at);
+            $this->actingAs($other)->post($url, $payload + ['correction_reason' => 'Inserimento'])->assertSessionHasErrors('correction_reason');
+            $section->update(['is_active' => false]);
+        }
+    }
+
+    public function test_operational_status_and_product_lot_are_protected_together(): void
+    {
+        $author = User::factory()->create(['role' => 'operatore']);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'produzione',
+            'header' => ['sampled_on' => '2026-09-14'], 'created_by_user_id' => $author->id,
+        ]);
+        $section = MonitoringSection::query()->create([
+            'code' => 'operational-lock', 'name' => 'Operativo', 'environment' => 'produzione', 'is_active' => true,
+        ]);
+        $point = $section->samplingPoints()->create([
+            'title' => 'Punto operativo', 'sample_kind' => 'air_active', 'is_active' => true,
+            'requires_operational_status' => true, 'requires_product_lot' => true,
+        ]);
+        $url = route('monitoraggi.sessions.phase.update', $session);
+        $payload = ['entry_phase' => 'sampling', 'checks' => [
+            $section->id => ['points' => [$point->id => [
+                'sampled_at' => '09:00', 'is_operational' => '1', 'product_lot' => 'LOT-1',
+            ]]],
+        ]];
+        $this->actingAs($author)->post($url, $payload)->assertSessionHasNoErrors();
+        $check = $section->checks()->firstOrFail();
+        $this->assertSame(3, DB::table('sampling_field_locks')->where('microbiological_check_id', $check->id)->count());
+
+        $payload['checks'][$section->id]['points'][$point->id]['is_operational'] = '0';
+        unset($payload['checks'][$section->id]['points'][$point->id]['product_lot']);
+        $this->post($url, $payload)->assertSessionHasErrors('correction_reason');
+        $result = $check->pointResults()->firstOrFail();
+        $this->assertSame('LOT-1', $result->product_lot);
+        $this->post($url, $payload + ['correction_reason' => 'Cambio stato'])->assertSessionHasNoErrors();
+        $result->refresh();
+        $this->assertSame(0, (int) $result->is_operational);
+        $this->assertNull($result->product_lot);
+        $this->assertDatabaseCount('sampling_field_corrections', 2);
+    }
+
+    public function test_operator_sampling_does_not_clear_a_protected_point_when_no_point_fields_are_submitted(): void
+    {
+        $author = User::factory()->create(['role' => 'operatore']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'operator-sampling-lock', 'name' => 'Operatori', 'environment' => 'operatori', 'is_active' => true,
+        ]);
+        $point = $section->samplingPoints()->create([
+            'title' => 'Mano', 'sample_kind' => 'surface_contact', 'is_active' => true,
+        ]);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'operatori',
+            'header' => ['sampled_on' => '2026-09-14', 'operator_section' => $section->id],
+            'created_by_user_id' => $author->id,
+        ]);
+        $url = route('monitoraggi.sessions.phase.update', $session);
+        $payload = ['entry_phase' => 'sampling', 'operator_section' => $section->id, 'checks' => [
+            $section->id => ['points' => [$point->id => ['sampled_at' => '09:00']]],
+        ]];
+        $this->actingAs($author)->post($url, $payload)->assertSessionHasNoErrors();
+        $check = $section->checks()->firstOrFail();
+        $this->assertDatabaseHas('sampling_field_locks', [
+            'microbiological_check_id' => $check->id, 'sampling_point_id' => $point->id, 'field' => 'sampled_at',
+        ]);
+        $payload['checks'][$section->id] = [];
+        $this->post($url, $payload)->assertSessionHasNoErrors();
+        $this->assertSame('09:00', substr($check->pointResults()->firstOrFail()->sampled_at, 0, 5));
+    }
+
+    public function test_sampling_field_protection_is_atomic_across_sections_and_does_not_lock_readings(): void
+    {
+        $author = User::factory()->create(['role' => 'operatore']);
+        $other = User::factory()->create(['role' => 'operatore']);
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'clean_room', 'sub_environment' => 's1',
+            'header' => ['sampled_on' => '2026-09-14'], 'created_by_user_id' => $author->id,
+        ]);
+        $sections = [];
+        $points = [];
+        foreach (['a', 'b'] as $name) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'atomic-'.$name, 'name' => $name, 'environment' => 'clean_room',
+                'sub_environment' => 's1', 'is_active' => true,
+            ]);
+            $section->departments()->create(['code' => 'passive', 'name' => 'Aria', 'readings_count' => 2]);
+            $sections[] = $section;
+            $points[] = $section->samplingPoints()->create([
+                'title' => 'Punto '.$name, 'sample_kind' => 'air_passive', 'is_active' => true,
+            ]);
+        }
+        $url = route('monitoraggi.sessions.phase.update', $session);
+        $payload = ['entry_phase' => 'sampling', 'checks' => [
+            $sections[0]->id => ['points' => [$points[0]->id => ['sampled_at' => '09:00', 'exposure_ended_at' => '12:00']]],
+            $sections[1]->id => [],
+        ]];
+        $this->actingAs($author)->post($url, $payload)->assertSessionHasNoErrors();
+        $payload['checks'][$sections[1]->id] = ['points' => [$points[1]->id => ['sampled_at' => '10:00']]];
+        $this->actingAs($other)->post($url, $payload)->assertSessionHasNoErrors();
+
+        $changed = $payload;
+        $changed['correction_reason'] = 'Correzione';
+        $changed['checks'][$sections[0]->id]['points'][$points[0]->id]['sampled_at'] = '09:30';
+        $changed['checks'][$sections[0]->id]['points'][$points[0]->id]['exposure_ended_at'] = '12:30';
+        $changed['checks'][$sections[1]->id]['points'][$points[1]->id]['sampled_at'] = '10:30';
+        $this->actingAs($author)->post($url, $changed)->assertSessionHasErrors('correction_reason');
+        $firstCheck = $sections[0]->checks()->firstOrFail();
+        $firstResult = $firstCheck->pointResults()->where('sampling_point_id', $points[0]->id)->firstOrFail();
+        $this->assertSame('09:00', substr($firstResult->sampled_at, 0, 5));
+        $this->assertSame('12:00', substr($firstResult->exposure_ended_at, 0, 5));
+        $this->assertDatabaseCount('sampling_field_corrections', 0);
+
+        $direct = [
+            'entry_phase' => 'sampling', 'correction_reason' => 'Correzione',
+            'points' => [$points[0]->id => ['sampled_at' => '09:30', 'exposure_ended_at' => '12:30']],
+        ];
+        $this->patch(route('monitoraggi.checks.update', [$sections[0], $firstCheck]), $direct)->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('sampling_field_corrections', 2);
+
+        $firstCheck->phaseStates()->create(['phase' => 'sampling', 'signed_by_user_id' => $author->id, 'signed_at' => now()]);
+        $this->patch(route('monitoraggi.checks.update', [$sections[0], $firstCheck]), [
+            'entry_phase' => 'reading_1', 'points' => [$points[0]->id => ['reading_cfu_count' => 2]],
+        ])->assertSessionHasNoErrors();
+        $this->patch(route('monitoraggi.checks.update', [$sections[0], $firstCheck]), [
+            'entry_phase' => 'reading_1', 'points' => [$points[0]->id => ['reading_cfu_count' => 3]],
+        ])->assertSessionHasNoErrors();
+        $this->assertSame(3, (int) $firstResult->readings()->where('reading_number', 1)->firstOrFail()->cfu_count);
     }
 
     public function test_sampling_can_be_saved_signed_and_reopened_for_every_section(): void
