@@ -18,7 +18,7 @@ Le sezioni, i reparti e i punti di campionamento sono gestiti da database e non 
 - Archivio con filtri data e paginazione server-side.
 - Gestione amministrativa di sezioni, reparti e punti di campionamento.
 - Fasi di produzione con firme e tracciamento delle operazioni.
-- L'archivio produzione consente di scaricare un PDF unico per sessione, ispirato al MOD 107/N: include i punti attualmente configurati anche quando non campionati e i punti disattivati già campionati. I limiti di allerta e azione restano vuoti perché non sono configurati nell'applicazione.
+- L'archivio produzione consente di scaricare un PDF unico per sessione, ispirato al MOD 107/N: include i punti attualmente configurati anche quando non campionati e i punti disattivati già campionati. I controlli negativi sono riportati sopra le date di lettura; i punti con asterisco nel codice sono esclusi perché destinati al MOD 107/P, non ancora gestito.
 - In amministrazione, `Template PDF produzione` permette di generare un modello vuoto con numero e data di revisione. Ogni numero è univoco e il PDF viene conservato nel database: le successive modifiche ai punti non alterano le revisioni archiviate. Le revisioni dei modelli vuoti non vengono automaticamente assegnate ai PDF delle sessioni. Per attivare la funzione eseguire le migrazioni (`php artisan migrate`).
 - L'archivio operatori permette di scaricare un PDF per registrazione, anche storica, ispirato al MOD 107/I. Comprende i punti attivi del reparto e quelli disattivati già campionati.
 - In amministrazione, `Template PDF operatori` genera e archivia revisioni indipendenti del modello vuoto con i nove punti fissi del riferimento. Le revisioni archiviate non vengono automaticamente assegnate ai PDF dei campionamenti, che riportano Rev. 1 del 30.03.2018.
@@ -41,6 +41,8 @@ Dal pannello admin, il parametro richiesto dipende dal tipo di campionamento:
 | Superficie swab | Nessun parametro volume/tempo |
 
 Il sistema salva solo il parametro compatibile con il tipo selezionato.
+
+Per ogni punto l'admin puo impostare limiti di allerta e azione come testo facoltativo. I PDF produzione e operatori riportano i limiti attualmente configurati, anche per sessioni precedenti; le revisioni dei modelli già archiviate restano invariate. Per abilitare i campi eseguire le migrazioni (`php artisan migrate`).
 
 Per i punti Acque l'admin puo indicare il locale e selezionare Aspetto, pH, R2A, Coliformi, Pseudomonas ed Enterococchi. Le analisi sono tutte selezionate per i nuovi punti e per quelli preesistenti senza configurazione; e possibile deselezionarle anche tutte. L'operatore vede solo le analisi abilitate: il risultato UFC/ml e calcolato dividendo per 100 le UFC/piastra per R2A o le UFC confermate per le altre analisi. Le date di fine incubazione sono registrate per punto e analisi. I risultati storici UFC/100 ml rimangono separati.
 

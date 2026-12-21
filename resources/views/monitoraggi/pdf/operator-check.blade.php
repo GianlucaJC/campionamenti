@@ -15,9 +15,9 @@
                     $title .= ' ('.$point->legacy_code.')';
                 }
 
-                return ($results->isEmpty() ? collect([null]) : $results)->map(fn ($result) => ['title' => $title, 'result' => $result]);
+                return ($results->isEmpty() ? collect([null]) : $results)->map(fn ($result) => ['title' => $title, 'point' => $point, 'result' => $result]);
             })
-        : collect($referencePoints)->map(fn ($title) => ['title' => $title, 'result' => null]);
+        : collect($referencePoints)->map(fn ($title) => ['title' => $title, 'point' => null, 'result' => null]);
     $readingValue = static function ($result, int $number) {
         if (! $result) {
             return null;
@@ -48,13 +48,15 @@
         .session-header { margin-top: 5mm; }
         .session-header td { border: 1px solid #000; padding: 3px; }
         .session-header .label { width: 35%; }
-        .results { width: 86%; margin: 6mm auto 0; table-layout: fixed; }
-        .results th, .results td { border: 1px solid #000; padding: 4px; }
+        .results { width: 100%; margin: 6mm auto 0; table-layout: fixed; }
+        .results th, .results td { border: 1px solid #000; padding: 4px; overflow-wrap: break-word; }
         .results th { background: #dedede; text-align: center; }
         .results td { height: 5mm; }
-        .results .point { width: 42%; }
-        .results .value { width: 29%; text-align: center; }
+        .results .point { width: 32%; }
+        .results .value { width: 20%; text-align: center; }
+        .results .limit { width: 14%; text-align: center; }
         .results .summary-label { border: 0; text-align: right; font-style: italic; }
+        .results .summary-spacer { border: 0; }
         .results tr { page-break-inside: avoid; }
         .notes { margin-top: 7mm; }
         .notes div { min-height: 6mm; border-bottom: 1px solid #000; }
@@ -84,7 +86,7 @@
     </table>
     <table class="results">
         <thead>
-            <tr><th class="point">Punto</th><th class="value">I lettura (72 h)<br>Incub. 20-25 °C<br>UFC/piastra</th><th class="value">Lettura finale (48 h)<br>Incub. 30-35 °C<br>UFC/piastra</th></tr>
+            <tr><th class="point">Punto</th><th class="value">I lettura (72 h)<br>Incub. 20-25 °C<br>UFC/piastra</th><th class="value">Lettura finale (48 h)<br>Incub. 30-35 °C<br>UFC/piastra</th><th class="limit">Limite di<br>allerta</th><th class="limit">Limite di<br>azione</th></tr>
         </thead>
         <tbody>
             @foreach ($rows as $row)
@@ -100,10 +102,12 @@
                             @endforeach
                         @endif
                     </td>
+                    <td class="limit">{{ $row['point']?->alert_limit }}</td>
+                    <td class="limit">{{ $row['point']?->action_limit }}</td>
                 </tr>
             @endforeach
-            <tr><td class="summary-label">Data lettura:</td><td class="value">{{ $formatDate($check?->first_reading_on) }}</td><td class="value">{{ $formatDate($check?->second_reading_on) }}</td></tr>
-            <tr><td class="summary-label">Firma Operatore:</td><td class="value">{{ $check && $check->phaseIsSigned('reading_1') ? ($firstState?->signer?->name ?? $check->first_reading_completed_signature) : '' }}</td><td class="value">{{ $check && $check->phaseIsSigned('reading_2') ? ($secondState?->signer?->name ?? $check->second_reading_completed_signature) : '' }}</td></tr>
+            <tr><td class="summary-label">Data lettura:</td><td class="value">{{ $formatDate($check?->first_reading_on) }}</td><td class="value">{{ $formatDate($check?->second_reading_on) }}</td><td class="summary-spacer" colspan="2"></td></tr>
+            <tr><td class="summary-label">Firma Operatore:</td><td class="value">{{ $check && $check->phaseIsSigned('reading_1') ? ($firstState?->signer?->name ?? $check->first_reading_completed_signature) : '' }}</td><td class="value">{{ $check && $check->phaseIsSigned('reading_2') ? ($secondState?->signer?->name ?? $check->second_reading_completed_signature) : '' }}</td><td class="summary-spacer" colspan="2"></td></tr>
         </tbody>
     </table>
     <div class="notes"><div><em>Note:</em> {{ $check?->notes }}</div><div></div><div></div><div></div></div>

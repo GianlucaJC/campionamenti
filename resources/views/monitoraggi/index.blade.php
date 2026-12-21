@@ -2099,6 +2099,14 @@
                                                 <label for="new_area_{{ $section->id }}">{{ $currentEnvironment === 'acque' ? 'Locale (opzionale)' : 'Area dettagliata (opzionale)' }}</label>
                                                 <input id="new_area_{{ $section->id }}" type="text" name="area_label" maxlength="255" placeholder="es. {{ $section->name }}">
                                             </div>
+                                            <div class="field">
+                                                <label for="new_alert_limit_{{ $section->id }}">Limite di allerta (opzionale)</label>
+                                                <input id="new_alert_limit_{{ $section->id }}" type="text" name="alert_limit" maxlength="255">
+                                            </div>
+                                            <div class="field">
+                                                <label for="new_action_limit_{{ $section->id }}">Limite di azione (opzionale)</label>
+                                                <input id="new_action_limit_{{ $section->id }}" type="text" name="action_limit" maxlength="255">
+                                            </div>
                                             @if ($currentEnvironment === 'acque')
                                                 <fieldset class="water-analyses">
                                                     <legend>Analisi</legend>
@@ -2199,6 +2207,14 @@
                                                 <div class="field">
                                                     <label for="point_area_{{ $section->id }}_{{ $point->id }}">{{ $currentEnvironment === 'acque' ? 'Locale' : 'Area' }}</label>
                                                     <input id="point_area_{{ $section->id }}_{{ $point->id }}" type="text" name="area_label" maxlength="255" value="{{ $point->area_label }}">
+                                                </div>
+                                                <div class="field">
+                                                    <label for="point_alert_limit_{{ $section->id }}_{{ $point->id }}">Limite di allerta</label>
+                                                    <input id="point_alert_limit_{{ $section->id }}_{{ $point->id }}" type="text" name="alert_limit" maxlength="255" value="{{ $point->alert_limit }}">
+                                                </div>
+                                                <div class="field">
+                                                    <label for="point_action_limit_{{ $section->id }}_{{ $point->id }}">Limite di azione</label>
+                                                    <input id="point_action_limit_{{ $section->id }}_{{ $point->id }}" type="text" name="action_limit" maxlength="255" value="{{ $point->action_limit }}">
                                                 </div>
 
                                                 <div class="field">

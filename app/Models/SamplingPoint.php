@@ -46,6 +46,8 @@ class SamplingPoint extends Model
         'sample_kind',
         'default_volume_liters',
         'default_exposure_hours',
+        'alert_limit',
+        'action_limit',
         'requires_operational_status',
         'requires_product_lot',
         'water_analyses',

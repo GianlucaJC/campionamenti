@@ -2058,6 +2058,8 @@ class MonitoringController extends Controller
             'sample_kind' => [$isWater ? 'nullable' : 'required', 'string', 'max:50'],
             'default_volume_liters' => ['nullable', 'integer', 'min:0'],
             'default_exposure_hours' => ['nullable', 'integer', 'in:3,4'],
+            'alert_limit' => ['nullable', 'string', 'max:255'],
+            'action_limit' => ['nullable', 'string', 'max:255'],
             'requires_operational_status' => [$isWater ? 'nullable' : 'required', 'boolean'],
             'requires_product_lot' => [$isWater ? 'nullable' : 'required', 'boolean'],
             'water_analyses' => ['sometimes', 'array'],
@@ -2099,6 +2101,8 @@ class MonitoringController extends Controller
             'default_exposure_hours' => ! $isWater && $data['sample_kind'] === 'air_passive'
                 ? ($data['default_exposure_hours'] ?? null)
                 : null,
+            'alert_limit' => $data['alert_limit'] ?? null,
+            'action_limit' => $data['action_limit'] ?? null,
             'requires_operational_status' => $isWater ? false : (bool) $data['requires_operational_status'],
             'requires_product_lot' => $isWater ? false : (bool) $data['requires_product_lot'],
             'water_analyses' => $isWater ? ($data['water_analyses'] ?? []) : null,
@@ -2181,6 +2185,8 @@ class MonitoringController extends Controller
             'sample_kind' => ['required', 'string', 'max:50'],
             'default_volume_liters' => ['nullable', 'integer', 'min:0'],
             'default_exposure_hours' => ['nullable', 'integer', 'in:3,4'],
+            'alert_limit' => ['nullable', 'string', 'max:255'],
+            'action_limit' => ['nullable', 'string', 'max:255'],
             'requires_operational_status' => [$isWater ? 'nullable' : 'required', 'boolean'],
             'requires_product_lot' => [$isWater ? 'nullable' : 'required', 'boolean'],
             'water_analyses' => ['sometimes', 'array'],
@@ -2210,6 +2216,8 @@ class MonitoringController extends Controller
             'default_exposure_hours' => $data['sample_kind'] === 'air_passive'
                 ? ($data['default_exposure_hours'] ?? null)
                 : null,
+            'alert_limit' => array_key_exists('alert_limit', $data) ? $data['alert_limit'] : $point->alert_limit,
+            'action_limit' => array_key_exists('action_limit', $data) ? $data['action_limit'] : $point->action_limit,
             'requires_operational_status' => $isWater ? $point->requires_operational_status : (bool) $data['requires_operational_status'],
             'requires_product_lot' => $isWater ? $point->requires_product_lot : (bool) $data['requires_product_lot'],
             'water_analyses' => $isWater ? ($data['water_analyses'] ?? []) : $point->water_analyses,

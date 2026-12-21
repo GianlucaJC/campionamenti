@@ -7,10 +7,11 @@
         'surface_swab' => ['title' => 'MONITORAGGIO MICROBIOLOGICO CON SWAB', 'unit' => null],
         'surface_contact' => ['title' => 'MONITORAGGIO MICROBIOLOGICO SUPERFICI', 'unit' => 'UFC/piastra'],
     ];
-    if ($sections->flatMap->samplingPoints->contains('sample_kind', 'air_passive')) {
+    $pdfPoints = $sections->flatMap->samplingPoints->reject(fn ($point) => str_contains($point->legacy_code ?? '', '*'));
+    if ($pdfPoints->contains('sample_kind', 'air_passive')) {
         $groups['air_passive'] = ['title' => 'MONITORAGGIO MICROBIOLOGICO ARIA PASSIVA', 'unit' => 'UFC/piastra'];
     }
-    foreach ($sections->flatMap->samplingPoints->pluck('sample_kind')->unique() as $kind) {
+    foreach ($pdfPoints->pluck('sample_kind')->unique() as $kind) {
         if (! isset($groups[$kind])) {
             $groups[$kind] = ['title' => 'MONITORAGGIO MICROBIOLOGICO - '.mb_strtoupper($kind), 'unit' => null];
         }
@@ -20,14 +21,15 @@
     $hasSporeControl = $sections->contains(function ($section) use ($checksBySection, $isSporeControl) {
         $results = $checksBySection->get($section->id, collect())->flatMap->pointResults;
 
-        return $section->samplingPoints->contains(fn ($point) => $isSporeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
+        return $section->samplingPoints->contains(fn ($point) => ! str_contains($point->legacy_code ?? '', '*') && $isSporeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
     });
     if ($hasSporeControl) {
         $groups['spore_control'] = ['title' => 'CONTROLLO NEGATIVO SPORIGENI', 'unit' => 'UFC/m³'];
     }
-    $belongsToGroup = static fn ($point, $kind) => $kind === 'spore_control'
+    $belongsToGroup = static fn ($point, $kind) => ! str_contains($point->legacy_code ?? '', '*') && ($kind === 'spore_control'
         ? $isSporeControl($point)
-        : $point->sample_kind === $kind && ! $isSporeControl($point);
+        : $point->sample_kind === $kind && ! $isSporeControl($point));
+    $isNegativeControl = static fn ($point) => $isSporeControl($point) || str_contains(mb_strtolower($point->title), 'controllo negativo');
     $readingValue = static function ($result, int $number, bool $swab) {
         if (! $result) {
             return null;
@@ -67,9 +69,11 @@
         .results .status, .results .growth { text-align: left; }
         .results tr { page-break-inside: avoid; }
         .box { display: inline-block; border: 1px solid #000; width: 6px; height: 6px; line-height: 6px; font-family: sans-serif; font-size: 7px; text-align: center; }
-        .reading-summary { width: 62%; margin-left: 38%; margin-bottom: 5mm; }
-        .reading-summary td { padding: 4px; text-align: center; border: 1px solid #000; }
-        .reading-summary .summary-label { border: 0; text-align: right; width: 38%; }
+        .reading-summary { table-layout: fixed; margin-bottom: 5mm; }
+        .reading-summary td { padding: 4px; text-align: center; border: 1px solid #000; overflow-wrap: break-word; }
+        .reading-summary .column-widths th { border: 0; padding: 0; height: 0; line-height: 0; font-size: 0; }
+        .reading-summary .summary-label { border: 0; text-align: right; }
+        .reading-summary .summary-spacer { border: 0; }
         .notes { margin-top: 5mm; min-height: 15mm; border-bottom: 1px solid #000; }
         .signatures { margin-top: 8mm; }
         .signatures td { width: 50%; }
@@ -100,39 +104,36 @@
         <table class="results">
             <thead>
                 <tr class="column-widths">
-                    <th style="width: 6%;"></th><th style="width: {{ $swab ? '26' : '24' }}%;"></th>
+                    <th style="width: 6%;"></th><th style="width: {{ $swab ? '22' : '24' }}%;"></th>
                     <th style="width: 7%;"></th><th style="width: 19%;"></th>
-                    <th style="width: {{ $swab ? '21' : '14' }}%;"></th><th style="width: {{ $swab ? '21' : '14' }}%;"></th>
-                    @unless ($swab)<th style="width: 8%;"></th><th style="width: 8%;"></th>@endunless
+                    <th style="width: {{ $swab ? '15' : '14' }}%;"></th><th style="width: {{ $swab ? '15' : '14' }}%;"></th>
+                    <th style="width: 8%;"></th><th style="width: 8%;"></th>
                 </tr>
-                <tr><th colspan="{{ $swab ? 6 : 8 }}" class="group-title">{{ $group['title'] }}</th></tr>
+                <tr><th colspan="8" class="group-title">{{ $group['title'] }}</th></tr>
                 <tr>
                     <th style="width: 6%;">ID</th>
-                    <th style="width: {{ $swab ? '26' : '24' }}%;">Descrizione</th>
+                    <th style="width: {{ $swab ? '22' : '24' }}%;">Descrizione</th>
                     <th style="width: 7%;">Ora</th>
                     <th style="width: 19%;">Reparto</th>
-                    <th style="width: {{ $swab ? '21' : '14' }}%;">I lettura<br>(72 h)<br>Incub. 20-25 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
-                    <th style="width: {{ $swab ? '21' : '14' }}%;">Lettura finale<br>(48 h)<br>Incub. 30-35 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
-                    @unless ($swab)
-                        <th style="width: 8%;">Limite di<br>allerta<br>{{ $group['unit'] }}</th>
-                        <th style="width: 8%;">Limite di<br>azione<br>{{ $group['unit'] }}</th>
-                    @endunless
+                    <th style="width: {{ $swab ? '15' : '14' }}%;">I lettura<br>(72 h)<br>Incub. 20-25 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
+                    <th style="width: {{ $swab ? '15' : '14' }}%;">Lettura finale<br>(48 h)<br>Incub. 30-35 °C @if ($group['unit'])<br>({{ $group['unit'] }})@endif</th>
+                    <th style="width: 8%;">Limite di<br>allerta<br>{{ $group['unit'] }}</th>
+                    <th style="width: 8%;">Limite di<br>azione<br>{{ $group['unit'] }}</th>
                 </tr>
             </thead>
             <tbody>
-                @php $hasPoints = false; $hasControl = false; @endphp
+                @php $hasPoints = false; @endphp
                 @foreach ($sections as $section)
                     @php
                         $sectionChecks = $checksBySection->get($section->id, collect());
                         $results = $sectionChecks->flatMap->pointResults;
-                        $points = $section->samplingPoints->filter(fn ($point) => $belongsToGroup($point, $kind) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
+                        $points = $section->samplingPoints->filter(fn ($point) => $belongsToGroup($point, $kind) && ! $isNegativeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
                     @endphp
                     @if ($points->isNotEmpty())
                         @php $hasPoints = true; @endphp
-                        <tr><td colspan="{{ $swab ? 6 : 8 }}" class="section-heading">{{ $section->name }}</td></tr>
+                        <tr><td colspan="8" class="section-heading">{{ $section->name }}</td></tr>
                         @foreach ($points as $point)
                             @php
-                                $hasControl = $hasControl || $isSporeControl($point) || str_contains(mb_strtolower($point->title), 'controllo negativo');
                                 $pointResults = $results->where('sampling_point_id', $point->id);
                                 if ($pointResults->isEmpty()) {
                                     $pointResults = collect([null]);
@@ -168,41 +169,72 @@
                                             @endif
                                         </td>
                                     @endforeach
-                                    @unless ($swab)<td></td><td></td>@endunless
+                                    <td>{{ $point->alert_limit }}</td><td>{{ $point->action_limit }}</td>
                                 </tr>
                             @endforeach
                         @endforeach
                     @endif
                 @endforeach
                 @unless ($hasPoints)
-                    <tr><td colspan="{{ $swab ? 6 : 8 }}" style="height: 12mm;"></td></tr>
-                @endunless
-                @unless ($hasControl)
-                    <tr><td colspan="4" style="text-align: right;">Controllo negativo</td><td></td><td></td>@unless ($swab)<td></td><td></td>@endunless</tr>
+                    <tr><td colspan="8" style="height: 12mm;"></td></tr>
                 @endunless
             </tbody>
         </table>
         @php
+            $controlRows = collect();
+            foreach ($sections as $section) {
+                $results = $checksBySection->get($section->id, collect())->flatMap->pointResults;
+                foreach ($section->samplingPoints->filter(fn ($point) => $belongsToGroup($point, $kind) && $isNegativeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id))) as $point) {
+                    $pointResults = $results->where('sampling_point_id', $point->id);
+                    foreach ($pointResults->isEmpty() ? [null] : $pointResults as $result) {
+                        $controlRows->push(['section' => $section, 'point' => $point, 'result' => $result]);
+                    }
+                }
+            }
             $summaryChecks = $checks->filter(fn ($check) => $sections->firstWhere('id', $check->monitoring_section_id)?->samplingPoints->contains(fn ($point) => $belongsToGroup($point, $kind))
                 && (filled($check->first_reading_on) || filled($check->second_reading_on)
                     || $check->phaseIsSigned('reading_1') || $check->phaseIsSigned('reading_2')
                     || filled($check->first_reading_completed_signature) || filled($check->second_reading_completed_signature)));
         @endphp
-        @forelse ($summaryChecks as $summaryCheck)
-            @php
-                $firstState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_1');
-                $secondState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_2');
-            @endphp
-            <table class="reading-summary">
-                <tr><td class="summary-label">{{ $summaryCheck->section?->name }}<br>Data lettura:</td><td>{{ $formatDate($summaryCheck->first_reading_on) }}</td><td>{{ $formatDate($summaryCheck->second_reading_on) }}</td></tr>
-                <tr><td class="summary-label"><em>Firma operatore:</em></td><td>{{ $summaryCheck->phaseIsSigned('reading_1') ? ($firstState?->signer?->name ?? $summaryCheck->first_reading_completed_signature) : '' }}</td><td>{{ $summaryCheck->phaseIsSigned('reading_2') ? ($secondState?->signer?->name ?? $summaryCheck->second_reading_completed_signature) : '' }}</td></tr>
-            </table>
-        @empty
-            <table class="reading-summary">
-                <tr><td class="summary-label">Data lettura:</td><td></td><td></td></tr>
-                <tr><td class="summary-label"><em>Firma operatore:</em></td><td></td><td></td></tr>
-            </table>
-        @endforelse
+        <table class="reading-summary">
+            <tr class="column-widths">
+                <th style="width: {{ $swab ? '54' : '56' }}%;"></th>
+                <th style="width: {{ $swab ? '15' : '14' }}%;"></th>
+                <th style="width: {{ $swab ? '15' : '14' }}%;"></th>
+                <th style="width: 8%;"></th><th style="width: 8%;"></th>
+            </tr>
+            @forelse ($controlRows as $control)
+                <tr>
+                    <td class="summary-label">{{ $control['section']->name }}<br>{{ $control['point']->title }}</td>
+                    @foreach ([1, 2] as $number)
+                        @php $value = $readingValue($control['result'], $number, $swab); @endphp
+                        <td>
+                            @if ($swab)
+                                <span class="box">{{ $value === 'growth' ? 'X' : '' }}</span> Crescita<br>
+                                <span class="box">{{ $value === 'no_growth' ? 'X' : '' }}</span> Non crescita
+                            @else
+                                {{ $value }}
+                            @endif
+                        </td>
+                    @endforeach
+                    <td @class(['summary-spacer' => ! filled($control['point']->alert_limit)])>{{ $control['point']->alert_limit }}</td>
+                    <td @class(['summary-spacer' => ! filled($control['point']->action_limit)])>{{ $control['point']->action_limit }}</td>
+                </tr>
+            @empty
+                <tr><td class="summary-label">Controllo negativo</td><td></td><td></td><td class="summary-spacer"></td><td class="summary-spacer"></td></tr>
+            @endforelse
+            @forelse ($summaryChecks as $summaryCheck)
+                @php
+                    $firstState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_1');
+                    $secondState = $summaryCheck->phaseStates->firstWhere('phase', 'reading_2');
+                @endphp
+                <tr><td class="summary-label">{{ $summaryCheck->section?->name }}<br>Data lettura:</td><td>{{ $formatDate($summaryCheck->first_reading_on) }}</td><td>{{ $formatDate($summaryCheck->second_reading_on) }}</td><td class="summary-spacer"></td><td class="summary-spacer"></td></tr>
+                <tr><td class="summary-label"><em>Firma operatore:</em></td><td>{{ $summaryCheck->phaseIsSigned('reading_1') ? ($firstState?->signer?->name ?? $summaryCheck->first_reading_completed_signature) : '' }}</td><td>{{ $summaryCheck->phaseIsSigned('reading_2') ? ($secondState?->signer?->name ?? $summaryCheck->second_reading_completed_signature) : '' }}</td><td class="summary-spacer"></td><td class="summary-spacer"></td></tr>
+            @empty
+                <tr><td class="summary-label">Data lettura:</td><td></td><td></td><td class="summary-spacer"></td><td class="summary-spacer"></td></tr>
+                <tr><td class="summary-label"><em>Firma operatore:</em></td><td></td><td></td><td class="summary-spacer"></td><td class="summary-spacer"></td></tr>
+            @endforelse
+        </table>
     @endforeach
 
     <div class="notes"><em>Note:</em>

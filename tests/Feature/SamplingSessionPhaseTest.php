@@ -58,6 +58,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_11_19_000002_add_water_analysis_results_to_check_points_table',
             '2026_12_10_000001_create_production_pdf_revisions_table',
             '2026_12_17_000001_create_operator_pdf_revisions_table',
+            '2026_12_21_000001_add_limits_to_sampling_points_table',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
@@ -164,6 +165,51 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertSame('air_active', $point->sample_kind);
         $this->assertEquals(1, $point->requires_operational_status);
         $this->assertEquals(0, $point->requires_product_lot);
+    }
+
+    public function test_admin_can_manage_text_limits_for_points_in_all_environments(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $operator = User::factory()->create(['role' => 'operatore']);
+
+        foreach (['produzione', 'clean_room', 'acque', 'operatori'] as $environment) {
+            $section = MonitoringSection::query()->create([
+                'code' => 'limits-'.$environment,
+                'name' => 'Sezione '.$environment,
+                'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'is_active' => true,
+            ]);
+            $payload = [
+                'title' => 'Punto '.$environment,
+                'sample_kind' => $environment === 'acque' ? 'water' : 'surface_contact',
+                'requires_operational_status' => '0',
+                'requires_product_lot' => '0',
+                'insert_position' => 'end',
+                'alert_limit' => '< 5 UFC',
+                'action_limit' => '0',
+            ];
+            $this->actingAs($operator)->post(route('monitoraggi.points.store', $section), $payload)->assertForbidden();
+            $this->actingAs($admin)->post(route('monitoraggi.points.store', $section), $payload)->assertSessionHasNoErrors();
+            $point = $section->samplingPoints()->firstOrFail();
+            $this->assertSame('< 5 UFC', $point->alert_limit);
+            $this->assertSame('0', $point->action_limit);
+
+            $this->get(route('monitoraggi.index', ['view' => 'gestione-punti', 'env' => $environment]))
+                ->assertOk()->assertSee('Limite di allerta')->assertSee('Limite di azione')
+                ->assertSee('value="&lt; 5 UFC"', false);
+
+            $update = $payload + ['is_active' => '1'];
+            $update['alert_limit'] = 'Tra 5 e 10';
+            $update['action_limit'] = '';
+            $this->patch(route('monitoraggi.points.update', [$section, $point]), $update)->assertSessionHasNoErrors();
+            $this->assertSame('Tra 5 e 10', $point->fresh()->alert_limit);
+            $this->assertNull($point->fresh()->action_limit);
+
+            $update['alert_limit'] = str_repeat('a', 256);
+            $this->patch(route('monitoraggi.points.update', [$section, $point]), $update)->assertSessionHasErrors('alert_limit');
+            $this->assertSame('Tra 5 e 10', $point->fresh()->alert_limit);
+        }
     }
 
     public function test_water_session_header_is_shared_without_overwriting_section_specific_data(): void
@@ -1295,7 +1341,7 @@ class SamplingSessionPhaseTest extends TestCase
             'environment' => 'operatori',
             'is_active' => true,
         ]);
-        $point = $section->samplingPoints()->create(['legacy_code' => '1', 'title' => 'Mano destra', 'sample_kind' => 'surface_contact']);
+        $point = $section->samplingPoints()->create(['legacy_code' => '1', 'title' => 'Mano destra', 'sample_kind' => 'surface_contact', 'alert_limit' => '< 3', 'action_limit' => '0']);
         $emptyPoint = $section->samplingPoints()->create(['legacy_code' => '2', 'title' => 'Mano sinistra', 'sample_kind' => 'surface_contact']);
         $inactivePoint = $section->samplingPoints()->create(['legacy_code' => '3', 'title' => 'Mascherina', 'sample_kind' => 'surface_contact', 'is_active' => false]);
         $section->samplingPoints()->create(['title' => 'Punto inattivo', 'sample_kind' => 'surface_contact', 'is_active' => false]);
@@ -1351,6 +1397,8 @@ class SamplingSessionPhaseTest extends TestCase
         $row = $xpath->query('//tr[td[contains(text(),"Mano destra")]]')->item(0);
         $this->assertSame('0', trim($xpath->query('./td[2]', $row)->item(0)->textContent));
         $this->assertStringContainsString('3', $xpath->query('./td[3]', $row)->item(0)->textContent);
+        $this->assertSame('< 3', trim($xpath->query('./td[4]', $row)->item(0)->textContent));
+        $this->assertSame('0', trim($xpath->query('./td[5]', $row)->item(0)->textContent));
         $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Mano sinistra (2)"]]'));
         $this->assertSame('5', trim($xpath->query('//tr[td[normalize-space()="Mascherina (3)"]]/td[2]')->item(0)->textContent));
         $this->assertSame('', trim($xpath->query('//tr[td[normalize-space()="Firma Operatore:"]]/td[3]')->item(0)->textContent));
@@ -1384,12 +1432,18 @@ class SamplingSessionPhaseTest extends TestCase
             'legacy_code' => '1',
             'title' => 'Punto originale',
             'sample_kind' => 'air_active',
+            'alert_limit' => '5 UFC',
         ]);
         $section->samplingPoints()->create([
             'legacy_code' => '2',
             'title' => 'Punto disattivato',
             'sample_kind' => 'surface_contact',
             'is_active' => false,
+        ]);
+        $section->samplingPoints()->create([
+            'legacy_code' => '156*',
+            'title' => 'Punto 107P',
+            'sample_kind' => 'air_active',
         ]);
         $sporeDepartment = $section->departments()->create(['code' => 'controlli_spore', 'name' => 'Controlli Spore']);
         $section->samplingPoints()->create([
@@ -1433,7 +1487,9 @@ class SamplingSessionPhaseTest extends TestCase
         $html = view('monitoraggi.pdf.production-session', $reportData)->render();
         $this->assertStringContainsString('Rev. 7 del 10.12.2026', $html);
         $this->assertStringContainsString('Punto originale', $html);
+        $this->assertStringContainsString('5 UFC', $html);
         $this->assertStringNotContainsString('Punto disattivato', $html);
+        $this->assertStringNotContainsString('Punto 107P', $html);
         $this->assertStringNotContainsString('Punto acqua', $html);
         $this->assertStringNotContainsString('LOTTO-RISERVATO', $html);
         $this->assertStringNotContainsString('999', $html);
@@ -1482,6 +1538,8 @@ class SamplingSessionPhaseTest extends TestCase
             'monitoring_department_id' => $department->id,
             'sample_kind' => 'air_active',
             'is_active' => true,
+            'alert_limit' => '< 5',
+            'action_limit' => '10',
         ]);
         $session = SamplingSession::query()->create([
             'id' => (string) Str::uuid(),
@@ -1547,6 +1605,7 @@ class SamplingSessionPhaseTest extends TestCase
             'title' => 'Controllo negativo aria',
             'monitoring_department_id' => $controls->id,
             'sample_kind' => 'air_active',
+            'alert_limit' => '0',
         ]);
         $sporeControl = $controlSection->samplingPoints()->create([
             'legacy_code' => 'Controllo negativo',
@@ -1561,8 +1620,14 @@ class SamplingSessionPhaseTest extends TestCase
             'sampled_on' => '2026-11-24',
             'created_by_user_id' => $operator->id,
         ]);
-        $controlCheck->pointResults()->create(['sampling_point_id' => $airControl->id, 'first_cfu_count' => 1]);
-        $controlCheck->pointResults()->create(['sampling_point_id' => $sporeControl->id, 'first_cfu_count' => 2]);
+        $controlCheck->pointResults()->create(['sampling_point_id' => $airControl->id, 'first_cfu_count' => 0, 'second_cfu_count' => 1]);
+        $controlCheck->pointResults()->create(['sampling_point_id' => $sporeControl->id, 'first_cfu_count' => 2, 'second_cfu_count' => 3]);
+        $starredPoint = $controlSection->samplingPoints()->create([
+            'legacy_code' => '156*',
+            'title' => 'Punto destinato al 107P',
+            'sample_kind' => 'air_active',
+        ]);
+        $controlCheck->pointResults()->create(['sampling_point_id' => $starredPoint->id, 'first_cfu_count' => 987]);
         $swabSection = MonitoringSection::query()->create([
             'code' => 'swab',
             'name' => 'Reparto swab non campionato',
@@ -1573,6 +1638,22 @@ class SamplingSessionPhaseTest extends TestCase
             'legacy_code' => '73',
             'title' => 'Punto swab vuoto',
             'sample_kind' => 'surface_swab',
+        ]);
+        $swabControl = $swabSection->samplingPoints()->create([
+            'legacy_code' => 'CN-SWAB',
+            'title' => 'Controllo negativo swab',
+            'sample_kind' => 'surface_swab',
+        ]);
+        $swabCheck = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $swabSection->id,
+            'sampling_session_id' => $session->id,
+            'sampled_on' => '2026-11-24',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $swabControlResult = $swabCheck->pointResults()->create(['sampling_point_id' => $swabControl->id]);
+        $swabControlResult->readings()->createMany([
+            ['reading_number' => 1, 'growth_result' => 'no_growth'],
+            ['reading_number' => 2, 'growth_result' => 'growth'],
         ]);
         $surface = $section->samplingPoints()->create([
             'legacy_code' => '61',
@@ -1589,6 +1670,8 @@ class SamplingSessionPhaseTest extends TestCase
             'title' => 'Swab campionato',
             'sample_kind' => 'surface_swab',
             'is_active' => false,
+            'alert_limit' => 'Assenza',
+            'action_limit' => 'Presenza',
         ]);
         $swabResult = $check->pointResults()->create(['sampling_point_id' => $swab->id]);
         $swabResult->readings()->createMany([
@@ -1631,16 +1714,61 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertCount(0, $xpath->query('//table[@class="session-header"]//td[normalize-space()="Operatore:"]'));
         $this->assertStringContainsString('CQ prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
         $this->assertStringNotContainsString('Operatore prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
-        $airControlRow = $xpath->query('//tr[td[normalize-space()="Controllo negativo aria"]]')->item(0);
-        $sporeControlRow = $xpath->query('//tr[td[normalize-space()="Controllo negativo sporigeni"]]')->item(0);
+        $airControlRow = $xpath->query('//table[@class="reading-summary"]/tr[td[contains(., "Controllo negativo aria")]]')->item(0);
+        $sporeControlRow = $xpath->query('//table[@class="reading-summary"]/tr[td[contains(., "Controllo negativo sporigeni")]]')->item(0);
         $this->assertNotNull($airControlRow);
         $this->assertNotNull($sporeControlRow);
-        $this->assertSame('1', trim($xpath->query('./td[5]', $airControlRow)->item(0)->textContent));
-        $this->assertSame('2', trim($xpath->query('./td[5]', $sporeControlRow)->item(0)->textContent));
-        $this->assertStringContainsString('LAMINAR FLOW E AMBIENTI', $xpath->query('ancestor::table', $airControlRow)->item(0)->textContent);
-        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $xpath->query('ancestor::table', $sporeControlRow)->item(0)->textContent);
-        $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Controllo negativo aria"]]'));
-        $this->assertCount(1, $xpath->query('//tr[td[normalize-space()="Controllo negativo sporigeni"]]'));
+        $this->assertSame('0', trim($xpath->query('./td[2]', $airControlRow)->item(0)->textContent));
+        $this->assertSame('1', trim($xpath->query('./td[3]', $airControlRow)->item(0)->textContent));
+        $this->assertSame('0', trim($xpath->query('./td[4]', $airControlRow)->item(0)->textContent));
+        $this->assertSame('2', trim($xpath->query('./td[2]', $sporeControlRow)->item(0)->textContent));
+        $this->assertSame('3', trim($xpath->query('./td[3]', $sporeControlRow)->item(0)->textContent));
+        $this->assertStringContainsString('LAMINAR FLOW E AMBIENTI', $xpath->query('ancestor::table/preceding-sibling::table[1]', $airControlRow)->item(0)->textContent);
+        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $xpath->query('ancestor::table/preceding-sibling::table[1]', $sporeControlRow)->item(0)->textContent);
+        $this->assertCount(1, $xpath->query('//tr[td[contains(., "Controllo negativo aria")]]'));
+        $this->assertCount(1, $xpath->query('//tr[td[contains(., "Controllo negativo sporigeni")]]'));
+        $this->assertCount(0, $xpath->query('//table[@class="results"]//td[contains(., "Controllo negativo")]'));
+        $this->assertStringContainsString('Controlli negativi', $xpath->query('./td[1]', $airControlRow)->item(0)->textContent);
+        $this->assertNotNull($xpath->query('following-sibling::tr[td[contains(., "Data lettura:")]]', $airControlRow)->item(0));
+        $this->assertStringNotContainsString('156*', $html);
+        $this->assertStringNotContainsString('Punto destinato al 107P', $html);
+        $this->assertStringNotContainsString('987', $html);
+        $swabControlRow = $xpath->query('//table[@class="reading-summary"]/tr[td[contains(., "Controllo negativo swab")]]')->item(0);
+        $this->assertNotNull($swabControlRow);
+        $this->assertSame('X', trim($xpath->query('./td[2]/span[2]', $swabControlRow)->item(0)->textContent));
+        $this->assertSame('X', trim($xpath->query('./td[3]/span[1]', $swabControlRow)->item(0)->textContent));
+        $dompdf = new \Dompdf\Dompdf;
+        $dompdf->loadHtml($html, 'UTF-8');
+        $dompdf->setPaper('A4', 'portrait');
+        $pdfXpath = new \DOMXPath($dompdf->getDom());
+        $pdfCells = [];
+        foreach (['aria' => 'LAMINAR FLOW E AMBIENTI', 'swab' => 'CON SWAB'] as $controlKind => $heading) {
+            $pdfCells[$controlKind] = [
+                'heading' => $pdfXpath->query('//table[@class="results"][.//th[contains(., "'.$heading.'")]]//tr[@class="column-widths"]/th[5]')->item(0),
+                'control' => $pdfXpath->query('//table[@class="reading-summary"]//tr[td[contains(., "Controllo negativo '.$controlKind.'")]]/td[2]')->item(0),
+            ];
+        }
+        $positions = [];
+        $dompdf->setCallbacks([[
+            'event' => 'end_frame',
+            'f' => function ($frame) use ($pdfCells, &$positions): void {
+                foreach ($pdfCells as $kind => $cells) {
+                    foreach ($cells as $name => $cell) {
+                        if ($cell && $frame->get_node()->isSameNode($cell)) {
+                            $positions[$kind][$name] = $frame->get_position('x');
+                        }
+                    }
+                }
+            },
+        ]]);
+        $dompdf->render();
+        foreach ($pdfCells as $kind => $cells) {
+            $this->assertNotNull($cells['heading']);
+            $this->assertNotNull($cells['control']);
+            $this->assertArrayHasKey('heading', $positions[$kind] ?? []);
+            $this->assertArrayHasKey('control', $positions[$kind] ?? []);
+            $this->assertEqualsWithDelta($positions[$kind]['heading'], $positions[$kind]['control'], 1.0);
+        }
         $airRow = $xpath->query('//tr[td[normalize-space()="Punto aria senza risultati"]]')->item(0);
         $this->assertNotNull($airRow);
         $this->assertSame('', trim($xpath->query('./td[3]', $airRow)->item(0)->textContent));
@@ -1652,10 +1780,14 @@ class SamplingSessionPhaseTest extends TestCase
         $resultRow = $xpath->query('//tr[td[contains(text(),"Macchina piastre MP02")]]')->item(0);
         $this->assertSame('0', trim($xpath->query('./td[5]', $resultRow)->item(0)->textContent));
         $this->assertSame('3', trim($xpath->query('./td[6]', $resultRow)->item(0)->textContent));
+        $this->assertSame('< 5', trim($xpath->query('./td[7]', $resultRow)->item(0)->textContent));
+        $this->assertSame('10', trim($xpath->query('./td[8]', $resultRow)->item(0)->textContent));
         $swabRow = $xpath->query('//tr[td[normalize-space()="Swab campionato"]]')->item(0);
         $this->assertNotNull($swabRow);
         $this->assertSame('X', trim($xpath->query('./td[5]/span[1]', $swabRow)->item(0)->textContent));
         $this->assertSame('X', trim($xpath->query('./td[6]/span[2]', $swabRow)->item(0)->textContent));
+        $this->assertSame('Assenza', trim($xpath->query('./td[7]', $swabRow)->item(0)->textContent));
+        $this->assertSame('Presenza', trim($xpath->query('./td[8]', $swabRow)->item(0)->textContent));
         $emptySwabRow = $xpath->query('//tr[td[normalize-space()="Punto swab vuoto"]]')->item(0);
         $this->assertSame('', trim($xpath->query('./td[5]/span[1]', $emptySwabRow)->item(0)->textContent));
         $this->assertSame('', trim($xpath->query('./td[5]/span[2]', $emptySwabRow)->item(0)->textContent));
