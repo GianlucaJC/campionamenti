@@ -1494,7 +1494,7 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertStringNotContainsString('LOTTO-RISERVATO', $html);
         $this->assertStringNotContainsString('999', $html);
         $this->assertStringNotContainsString('24.11.2026', $html);
-        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $html);
+        $this->assertStringNotContainsString('CONTROLLO NEGATIVO SPORIGENI', $html);
         $this->assertStringNotContainsString('<td>Operatore:</td>', $html);
         $this->assertCount(0, $reportData['checks']);
         $first = DB::table('production_pdf_revisions')->where('revision', 7)->first();
@@ -1715,18 +1715,14 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertStringContainsString('CQ prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
         $this->assertStringNotContainsString('Operatore prova', $xpath->query('//table[@class="session-header"]')->item(0)->textContent);
         $airControlRow = $xpath->query('//table[@class="reading-summary"]/tr[td[contains(., "Controllo negativo aria")]]')->item(0);
-        $sporeControlRow = $xpath->query('//table[@class="reading-summary"]/tr[td[contains(., "Controllo negativo sporigeni")]]')->item(0);
         $this->assertNotNull($airControlRow);
-        $this->assertNotNull($sporeControlRow);
         $this->assertSame('0', trim($xpath->query('./td[2]', $airControlRow)->item(0)->textContent));
         $this->assertSame('1', trim($xpath->query('./td[3]', $airControlRow)->item(0)->textContent));
         $this->assertSame('0', trim($xpath->query('./td[4]', $airControlRow)->item(0)->textContent));
-        $this->assertSame('2', trim($xpath->query('./td[2]', $sporeControlRow)->item(0)->textContent));
-        $this->assertSame('3', trim($xpath->query('./td[3]', $sporeControlRow)->item(0)->textContent));
         $this->assertStringContainsString('LAMINAR FLOW E AMBIENTI', $xpath->query('ancestor::table/preceding-sibling::table[1]', $airControlRow)->item(0)->textContent);
-        $this->assertStringContainsString('CONTROLLO NEGATIVO SPORIGENI', $xpath->query('ancestor::table/preceding-sibling::table[1]', $sporeControlRow)->item(0)->textContent);
         $this->assertCount(1, $xpath->query('//tr[td[contains(., "Controllo negativo aria")]]'));
-        $this->assertCount(1, $xpath->query('//tr[td[contains(., "Controllo negativo sporigeni")]]'));
+        $this->assertCount(0, $xpath->query('//table[@class="reading-summary"]//tr[td[contains(., "Controllo negativo sporigeni")]]'));
+        $this->assertCount(0, $xpath->query('//table[@class="results"]//th[contains(., "CONTROLLO NEGATIVO SPORIGENI")]'));
         $this->assertCount(0, $xpath->query('//table[@class="results"]//td[contains(., "Controllo negativo")]'));
         $this->assertStringContainsString('Controlli negativi', $xpath->query('./td[1]', $airControlRow)->item(0)->textContent);
         $this->assertNotNull($xpath->query('following-sibling::tr[td[contains(., "Data lettura:")]]', $airControlRow)->item(0));
@@ -2114,6 +2110,92 @@ class SamplingSessionPhaseTest extends TestCase
         $this->post(route('monitoraggi.checks.reopen', $checks[1]), ['reopening_reason' => 'Correzione'])
             ->assertSessionHasNoErrors();
         $this->assertNull($session->fresh()->closed_at);
+    }
+
+    public function test_reading_forms_show_each_sampled_points_limits(): void
+    {
+        $user = User::factory()->create(['role' => 'operatore']);
+
+        foreach ([
+            ['produzione', 'surface_contact'],
+            ['produzione', 'surface_swab'],
+            ['operatori', 'surface_contact'],
+            ['clean_room', 'surface_contact'],
+            ['clean_room', 'surface_swab'],
+        ] as [$environment, $kind]) {
+            $section = MonitoringSection::query()->create([
+                'code' => $environment.'-'.$kind,
+                'name' => 'Sezione '.$environment.' '.$kind,
+                'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'is_active' => true,
+            ]);
+            $department = $section->departments()->create([
+                'code' => 'limits',
+                'name' => 'Limiti',
+                'readings_count' => 2,
+                'is_active' => true,
+            ]);
+            $point = $section->samplingPoints()->create([
+                'monitoring_department_id' => $department->id,
+                'title' => 'Punto con limiti',
+                'sample_kind' => $kind,
+                'is_active' => true,
+                'alert_limit' => '0',
+                'action_limit' => '< 5',
+            ]);
+            $otherPoint = $section->samplingPoints()->create([
+                'monitoring_department_id' => $department->id,
+                'title' => 'Punto senza allerta',
+                'sample_kind' => $kind,
+                'is_active' => true,
+                'action_limit' => 'Assenza',
+            ]);
+            $session = SamplingSession::query()->create([
+                'id' => (string) Str::uuid(),
+                'environment' => $environment,
+                'sub_environment' => $environment === 'clean_room' ? 's1' : null,
+                'header' => ['sampled_on' => '2026-10-27', 'operator_section' => $section->id],
+                'created_by_user_id' => $user->id,
+            ]);
+            $check = MicrobiologicalCheck::query()->create([
+                'monitoring_section_id' => $section->id,
+                'sampling_session_id' => $session->id,
+                'sampled_on' => '2026-10-27',
+                'created_by_user_id' => $user->id,
+            ]);
+            foreach ([$point, $otherPoint] as $sampledPoint) {
+                $check->pointResults()->create(['sampling_point_id' => $sampledPoint->id, 'sampled_at' => '09:00']);
+            }
+            foreach (['sampling', 'reading_1'] as $phase) {
+                $check->phaseStates()->create(['phase' => $phase, 'signed_by_user_id' => $user->id, 'signed_at' => now()]);
+            }
+
+            foreach ([1, 2] as $reading) {
+                $response = $this->actingAs($user)->get(route('monitoraggi.index', [
+                    'view' => 'nuovo',
+                    'env' => $environment,
+                    'sub' => $environment === 'clean_room' ? 's1' : null,
+                    'phase' => 'reading_'.$reading,
+                    'session' => $session->id,
+                    'operator_section' => $section->id,
+                ]))->assertOk();
+
+                $document = new \DOMDocument;
+                @$document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent());
+                $xpath = new \DOMXPath($document);
+                $field = $kind === 'surface_swab' ? 'reading_growth_result' : 'reading_cfu_count';
+                foreach ([[$point, '0', '< 5'], [$otherPoint, '-', 'Assenza']] as [$sampledPoint, $alert, $action]) {
+                    $row = $xpath->query('//*[self::input or self::select][@name="points['.$sampledPoint->id.']['.$field.']"]/ancestor::tr')->item(0);
+                    $this->assertNotNull($row);
+                    $this->assertSame($alert, trim($xpath->query('./td[last()-1]', $row)->item(0)->textContent));
+                    $this->assertSame($action, trim($xpath->query('./td[last()]', $row)->item(0)->textContent));
+                    $this->assertCount(1, $xpath->query('ancestor::table/thead//th[normalize-space()="Limite di allerta"]', $row));
+                    $this->assertCount(1, $xpath->query('ancestor::table/thead//th[normalize-space()="Limite di azione"]', $row));
+                }
+            }
+            $section->update(['is_active' => false]);
+        }
     }
 
     public function test_production_swab_reading_uses_growth_result_selection(): void

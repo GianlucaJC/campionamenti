@@ -18,17 +18,7 @@
     }
     $checksBySection = $checks->groupBy('monitoring_section_id');
     $isSporeControl = static fn ($point) => $point->sample_kind === 'air_active' && $point->department?->code === 'controlli_spore';
-    $hasSporeControl = $sections->contains(function ($section) use ($checksBySection, $isSporeControl) {
-        $results = $checksBySection->get($section->id, collect())->flatMap->pointResults;
-
-        return $section->samplingPoints->contains(fn ($point) => ! str_contains($point->legacy_code ?? '', '*') && $isSporeControl($point) && ($point->is_active || $results->contains('sampling_point_id', $point->id)));
-    });
-    if ($hasSporeControl) {
-        $groups['spore_control'] = ['title' => 'CONTROLLO NEGATIVO SPORIGENI', 'unit' => 'UFC/m³'];
-    }
-    $belongsToGroup = static fn ($point, $kind) => ! str_contains($point->legacy_code ?? '', '*') && ($kind === 'spore_control'
-        ? $isSporeControl($point)
-        : $point->sample_kind === $kind && ! $isSporeControl($point));
+    $belongsToGroup = static fn ($point, $kind) => ! str_contains($point->legacy_code ?? '', '*') && $point->sample_kind === $kind && ! $isSporeControl($point);
     $isNegativeControl = static fn ($point) => $isSporeControl($point) || str_contains(mb_strtolower($point->title), 'controllo negativo');
     $readingValue = static function ($result, int $number, bool $swab) {
         if (! $result) {

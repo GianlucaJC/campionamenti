@@ -2371,9 +2371,9 @@
                                                 <th>Ora campionamento</th>
                                             </tr>
                                         @elseif ($sectionSampleKind === 'surface_swab')
-                                            <tr><th>ID legacy</th><th>Locale / macchina</th><th>Grado</th><th>Lettura {{ $currentReadingNumber }}</th></tr>
+                                            <tr><th>ID legacy</th><th>Locale / macchina</th><th>Grado</th><th>Lettura {{ $currentReadingNumber }}</th><th>Limite di allerta</th><th>Limite di azione</th></tr>
                                         @else
-                                            <tr><th>ID legacy</th><th>Locale / macchina</th><th>Grado</th><th>UFC lettura {{ $currentReadingNumber }}</th></tr>
+                                            <tr><th>ID legacy</th><th>Locale / macchina</th><th>Grado</th><th>UFC lettura {{ $currentReadingNumber }}</th><th>Limite di allerta</th><th>Limite di azione</th></tr>
                                         @endif
                                         </thead>
                                         <tbody>
@@ -2405,6 +2405,10 @@
                                                         <td>
                                                             <input type="number" min="0" name="points[{{ $point->id }}][reading_cfu_count]" value="{{ old("points.{$point->id}.reading_cfu_count", $pointReading?->cfu_count) }}">
                                                         </td>
+                                                    @endif
+                                                    @if ($currentReadingNumber)
+                                                        <td>{{ filled($point->alert_limit) ? $point->alert_limit : '-' }}</td>
+                                                        <td>{{ filled($point->action_limit) ? $point->action_limit : '-' }}</td>
                                                     @endif
                                                 </tr>
                                             @endforeach
@@ -2683,6 +2687,8 @@
                                             <tr>
                                                 <th>Punto</th>
                                                 <th>UFC Piastra {{ $currentReadingNumber }}a Lettura</th>
+                                                <th>Limite di allerta</th>
+                                                <th>Limite di azione</th>
                                             </tr>
                                         @elseif (in_array($currentEnvironment, ['produzione', 'operatori'], true))
                                             <tr>
@@ -2701,6 +2707,8 @@
                                                     @else
                                                     <th>{{ $currentEnvironment === 'produzione' ? 'UFC/m3' : 'UFC/piastra' }} (lettura {{ $currentReadingNumber }})</th>
                                                     @endif
+                                                    <th>Limite di allerta</th>
+                                                    <th>Limite di azione</th>
                                                 @else
                                                     <th>Valore lettura</th>
                                                 @endif
@@ -2791,6 +2799,8 @@
                                                         <td>
                                                             <input type="number" min="0" name="points[{{ $point->id }}][reading_cfu_count]" value="{{ old("points.{$point->id}.reading_cfu_count", $pointReading?->cfu_count) }}">
                                                         </td>
+                                                        <td>{{ filled($point->alert_limit) ? $point->alert_limit : '-' }}</td>
+                                                        <td>{{ filled($point->action_limit) ? $point->action_limit : '-' }}</td>
                                                     @elseif (in_array($currentEnvironment, ['produzione', 'operatori'], true))
                                                         <td>{{ $point->legacy_code ?: '-' }}</td>
                                                         <td>
@@ -2836,6 +2846,10 @@
                                                             <td>
                                                                 <input type="number" min="0" name="points[{{ $point->id }}][reading_cfu_count]" value="{{ old("points.{$point->id}.reading_cfu_count", $pointReading?->cfu_count) }}">
                                                             </td>
+                                                        @endif
+                                                        @if ($currentReadingNumber)
+                                                            <td>{{ filled($point->alert_limit) ? $point->alert_limit : '-' }}</td>
+                                                            <td>{{ filled($point->action_limit) ? $point->action_limit : '-' }}</td>
                                                         @endif
                                                     @else
                                                         <td>{{ $point->legacy_code ?: '-' }}</td>
