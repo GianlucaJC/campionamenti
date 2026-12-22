@@ -54,6 +54,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_11_24_000001_add_operator_sampling_details',
             '2026_11_24_000002_create_sampling_uniforms_table',
             '2026_11_12_000001_add_image_path_to_monitoring_sections_table',
+            '2026_12_22_000001_create_monitoring_section_images_table',
             '2026_11_19_000001_add_water_analyses_to_sampling_points_table',
             '2026_11_19_000002_add_water_analysis_results_to_check_points_table',
             '2026_12_10_000001_create_production_pdf_revisions_table',
@@ -2652,7 +2653,7 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertDatabaseCount('microbiological_check_points', 0);
     }
 
-    public function test_admin_can_upload_a_production_department_image_visible_to_operators(): void
+    public function test_admin_can_upload_multiple_production_department_images_visible_to_operators(): void
     {
         Storage::fake('public');
         $admin = User::factory()->create(['role' => 'admin']);
@@ -2667,22 +2668,72 @@ class SamplingSessionPhaseTest extends TestCase
         $this->actingAs($admin)->patch(route('monitoraggi.sections.update', $section), [
             'name' => $section->name,
             'code' => $section->code,
-            'image' => UploadedFile::fake()->image('reparto.jpg', 120, 80),
+            'image' => UploadedFile::fake()->image('reparto-esistente.jpg', 120, 80),
         ])->assertSessionHasNoErrors()
             ->assertRedirect();
 
-        $imagePath = $section->fresh()->image_path;
+        $existingImagePath = $section->fresh()->image_path;
+        $this->assertNotNull($existingImagePath);
+        Storage::disk('public')->assertExists($existingImagePath);
 
-        $this->assertNotNull($imagePath);
-        Storage::disk('public')->assertExists($imagePath);
+        $this->actingAs($admin)->patch(route('monitoraggi.sections.update', $section), [
+            'name' => $section->name,
+            'code' => $section->code,
+            'images' => [
+                UploadedFile::fake()->image('reparto.jpg', 120, 80),
+                UploadedFile::fake()->image('reparto-dettaglio.jpg', 120, 80),
+            ],
+        ])->assertSessionHasNoErrors()
+            ->assertRedirect();
+
+        $imagePaths = $section->images()->pluck('image_path');
+
+        $this->assertCount(2, $imagePaths);
+        foreach ($imagePaths as $imagePath) {
+            Storage::disk('public')->assertExists($imagePath);
+        }
 
         $this->actingAs($operator)->get(route('monitoraggi.index', [
             'view' => 'nuovo',
             'env' => 'produzione',
         ]))
             ->assertOk()
-            ->assertSee(Storage::disk('public')->url($imagePath), false)
+            ->assertSee(Storage::disk('public')->url($existingImagePath), false)
+            ->assertSee(Storage::disk('public')->url($imagePaths[0]), false)
+            ->assertSee(Storage::disk('public')->url($imagePaths[1]), false)
             ->assertSee('Foto del reparto Reparto con foto', false);
+
+        $imageToRemove = $section->images()->firstOrFail();
+        $this->actingAs($admin)->patch(route('monitoraggi.sections.update', $section), [
+            'name' => $section->name,
+            'code' => $section->code,
+            'remove_images' => [$imageToRemove->id],
+        ])->assertSessionHasNoErrors()
+            ->assertRedirect();
+
+        $this->assertDatabaseMissing('monitoring_section_images', ['id' => $imageToRemove->id]);
+        Storage::disk('public')->assertMissing($imageToRemove->image_path);
+    }
+
+    public function test_admin_cannot_upload_images_to_operator_sections(): void
+    {
+        Storage::fake('public');
+        $admin = User::factory()->create(['role' => 'admin']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'sezione-operatori',
+            'name' => 'Operatori',
+            'environment' => 'operatori',
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($admin)->patch(route('monitoraggi.sections.update', $section), [
+            'name' => $section->name,
+            'code' => $section->code,
+            'images' => [UploadedFile::fake()->image('operatore.jpg', 120, 80)],
+        ])->assertSessionHasErrors('images');
+
+        $this->assertDatabaseCount('monitoring_section_images', 0);
+        Storage::disk('public')->assertDirectoryEmpty('monitoring-sections');
     }
 
     public function test_admin_can_upload_clean_room_and_water_section_images_visible_to_operators(): void
@@ -2709,16 +2760,17 @@ class SamplingSessionPhaseTest extends TestCase
                 'sub' => $sectionData['sub_environment'],
             ]))
                 ->assertOk()
-                ->assertSee('name="image"', false);
+                ->assertSee('name="images[]"', false)
+                ->assertSee('multiple', false);
 
             $this->patch(route('monitoraggi.sections.update', $section), [
                 'name' => $section->name,
                 'code' => $section->code,
-                'image' => UploadedFile::fake()->image('sezione.jpg', 120, 80),
+                'images' => [UploadedFile::fake()->image('sezione.jpg', 120, 80)],
             ])->assertSessionHasNoErrors()
                 ->assertRedirect();
 
-            $imagePath = $section->fresh()->image_path;
+            $imagePath = $section->images()->value('image_path');
 
             $this->assertNotNull($imagePath);
             Storage::disk('public')->assertExists($imagePath);

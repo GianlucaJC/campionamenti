@@ -45,6 +45,14 @@ class MonitoringSection extends Model
     }
 
     /**
+     * @return HasMany<MonitoringSectionImage>
+     */
+    public function images(): HasMany
+    {
+        return $this->hasMany(MonitoringSectionImage::class)->orderBy('id');
+    }
+
+    /**
      * @return HasMany<MicrobiologicalCheck>
      */
     public function checks(): HasMany

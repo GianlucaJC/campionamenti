@@ -1798,9 +1798,9 @@
 
                                 @if (in_array($currentEnvironment, ['produzione', 'clean_room', 'acque'], true))
                                     <div class="field">
-                                        <label for="section_image_{{ $section->id }}">{{ $currentEnvironment === 'produzione' ? 'Foto reparto' : ($currentEnvironment === 'clean_room' ? 'Foto clean room' : 'Foto sezione acque') }}</label>
-                                        <input id="section_image_{{ $section->id }}" type="file" name="image" accept="image/jpeg,image/png,image/webp">
-                                        <span class="hint">JPEG, PNG o WebP; massimo 5 MB.</span>
+                                        <label for="section_images_{{ $section->id }}">{{ $currentEnvironment === 'produzione' ? 'Foto reparto' : ($currentEnvironment === 'clean_room' ? 'Foto clean room' : 'Foto sezione acque') }}</label>
+                                        <input id="section_images_{{ $section->id }}" type="file" name="images[]" accept="image/jpeg,image/png,image/webp" multiple>
+                                        <span class="hint">Puoi selezionare più file. JPEG, PNG o WebP; massimo 5 MB per file.</span>
                                         @if ($section->image_path)
                                             <a href="{{ Storage::disk('public')->url($section->image_path) }}" target="_blank" rel="noopener">Visualizza foto attuale</a>
                                             <label>
@@ -1808,6 +1808,15 @@
                                                 Rimuovi foto
                                             </label>
                                         @endif
+                                        @foreach ($section->images as $sectionImage)
+                                            <div>
+                                                <a href="{{ Storage::disk('public')->url($sectionImage->image_path) }}" target="_blank" rel="noopener">Visualizza foto aggiuntiva {{ $loop->iteration }}</a>
+                                                <label>
+                                                    <input type="checkbox" name="remove_images[]" value="{{ $sectionImage->id }}">
+                                                    Rimuovi foto
+                                                </label>
+                                            </div>
+                                        @endforeach
                                     </div>
                                 @endif
 
@@ -2084,10 +2093,13 @@
                             </div>
                         @endif
 
-                        @if ($currentView === 'nuovo' && auth()->user()?->isOperatore() && in_array($currentEnvironment, ['produzione', 'clean_room', 'acque'], true) && $section->image_path)
+                        @if ($currentView === 'nuovo' && auth()->user()?->isOperatore() && in_array($currentEnvironment, ['produzione', 'clean_room', 'acque'], true) && ($section->image_path || $section->images->isNotEmpty()))
+                            @php($sectionImagePaths = collect([$section->image_path])->filter()->merge($section->images->pluck('image_path')))
                             <details class="department-image">
                                 <summary>{{ $currentEnvironment === 'produzione' ? 'Visualizza foto reparto' : ($currentEnvironment === 'clean_room' ? 'Visualizza foto clean room' : 'Visualizza foto sezione acque') }}</summary>
-                                <img src="{{ Storage::disk('public')->url($section->image_path) }}" alt="{{ $currentEnvironment === 'produzione' ? 'Foto del reparto' : ($currentEnvironment === 'clean_room' ? 'Foto della clean room' : 'Foto della sezione acque') }} {{ $section->name }}">
+                                @foreach ($sectionImagePaths as $sectionImagePath)
+                                    <img src="{{ Storage::disk('public')->url($sectionImagePath) }}" alt="{{ $currentEnvironment === 'produzione' ? 'Foto del reparto' : ($currentEnvironment === 'clean_room' ? 'Foto della clean room' : 'Foto della sezione acque') }} {{ $section->name }}">
+                                @endforeach
                             </details>
                         @endif
 

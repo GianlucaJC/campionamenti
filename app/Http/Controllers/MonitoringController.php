@@ -8,8 +8,8 @@ use App\Models\MicrobiologicalCheckPhaseState;
 use App\Models\MicrobiologicalCheckPoint;
 use App\Models\MonitoringDepartment;
 use App\Models\MonitoringSection;
-use App\Models\SamplingPoint;
 use App\Models\SamplingOperator;
+use App\Models\SamplingPoint;
 use App\Models\SamplingSession;
 use App\Models\SamplingUniform;
 use App\Models\User;
@@ -17,8 +17,8 @@ use App\Services\OperatorPdf;
 use App\Services\ProductionPdf;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Http\Response;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -114,6 +114,7 @@ class MonitoringController extends Controller
 
         $sections = MonitoringSection::query()
             ->when(! $includeInactiveSections, fn ($query) => $query->where('is_active', true))
+            ->with('images')
             ->with(['departments' => function ($query) use ($includeDeletedDepartments) {
                 if ($includeDeletedDepartments) {
                     $query->withTrashed();
@@ -1272,6 +1273,7 @@ class MonitoringController extends Controller
                     'phase' => 'responsible', 'action' => 'saved_and_signed',
                     'performed_by_user_id' => $request->user()->id, 'logged_at' => now(),
                 ]);
+
                 return;
             }
             $check = MicrobiologicalCheck::query()->whereKey($check->id)->lockForUpdate()->firstOrFail();
@@ -1320,6 +1322,7 @@ class MonitoringController extends Controller
                     'reason' => trim($data['reopening_reason']),
                     'performed_by_user_id' => $request->user()->id, 'logged_at' => now(),
                 ]);
+
                 return;
             }
             $check = MicrobiologicalCheck::query()->whereKey($check->id)->lockForUpdate()->firstOrFail();
@@ -1855,6 +1858,7 @@ class MonitoringController extends Controller
                 if ($existingResult && empty($data['entry_phase']) && ! $isWater) {
                     $existingResult->delete();
                 }
+
                 continue;
             }
 
@@ -2562,15 +2566,23 @@ class MonitoringController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'code' => ['nullable', 'string', 'max:255'],
             'image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'images' => ['nullable', 'array'],
+            'images.*' => ['image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            'remove_images' => ['nullable', 'array'],
+            'remove_images.*' => [
+                'integer',
+                Rule::exists('monitoring_section_images', 'id')
+                    ->where('monitoring_section_id', $section->id),
+            ],
             'remove_image' => ['nullable', 'boolean'],
         ]);
 
         if (
             ! in_array($section->environment, ['produzione', 'clean_room', 'acque'], true)
-            && ($request->hasFile('image') || $request->boolean('remove_image'))
+            && ($request->hasFile('image') || ! empty($data['images'] ?? []) || $request->boolean('remove_image') || ! empty($data['remove_images'] ?? []))
         ) {
             return back()->withErrors([
-                'image' => 'Le immagini sono disponibili solo per Produzione, Clean room e Acque.',
+                'images' => 'Le immagini sono disponibili solo per Produzione, Clean room e Acque.',
             ]);
         }
 
@@ -2626,6 +2638,32 @@ class MonitoringController extends Controller
 
         if ($previousImagePath) {
             Storage::disk('public')->delete($previousImagePath);
+        }
+
+        foreach ($request->file('images', []) as $image) {
+            $imagePath = $image->store('monitoring-sections', 'public');
+
+            if ($imagePath === false) {
+                return back()->withErrors([
+                    'images' => 'Non è stato possibile salvare una delle immagini della sezione.',
+                ]);
+            }
+
+            $section->images()->create(['image_path' => $imagePath]);
+        }
+
+        $imagesToRemove = $section->images()
+            ->whereIn('id', $data['remove_images'] ?? [])
+            ->get();
+
+        foreach ($imagesToRemove as $image) {
+            if (! Storage::disk('public')->delete($image->image_path)) {
+                return back()->withErrors([
+                    'remove_images' => 'Non è stato possibile rimuovere una delle immagini della sezione.',
+                ]);
+            }
+
+            $image->delete();
         }
 
         return redirect()
