@@ -33,12 +33,12 @@ class WaterPdf
         $responsible = $check->phaseStates->firstWhere('phase', 'responsible');
         $closedOn = $session?->closed_at ?? ($check->phaseIsSigned('responsible') ? $responsible?->signed_at : null);
 
-        foreach ($rows as $page => $results) {
+        foreach ($rows as $results) {
             $pdf->AddPage('L', [$size['width'], $size['height']]);
             $pdf->useTemplate($template);
+            // Hide the page label printed in the original template.
             $pdf->SetFillColor(255);
             $pdf->Rect(625, 49, 48, 9.5, 'F');
-            $this->text($pdf, 625, 49, 48, 9.5, 'Pag. '.($page + 1).' di '.$rows->count(), 'C');
 
             $this->text($pdf, 82, 71, 70, 13, $check->facility_name);
             $this->text($pdf, 228, 71, 107, 13, trim($this->date($check->sampled_on).' '.substr((string) $check->sampled_time, 0, 5)));

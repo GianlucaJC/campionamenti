@@ -93,8 +93,8 @@ class WaterPdfTest extends TestCase
         $this->assertStringContainsString('(W11) Tj', $second);
         $this->assertStringNotContainsString('(W10) Tj', $second);
         $this->assertStringContainsString('(17) Tj', $second);
-        $this->assertStringContainsString('(Pag. 1 di 2) Tj', $first);
-        $this->assertStringContainsString('(Pag. 2 di 2) Tj', $second);
+        $this->assertStringNotContainsString('(Pag.', $first);
+        $this->assertStringNotContainsString('(Pag.', $second);
         $this->assertStringContainsString('/TPL0 Do', $second);
     }
 
