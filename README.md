@@ -21,6 +21,7 @@ Le sezioni, i reparti e i punti di campionamento sono gestiti da database e non 
 - L'archivio produzione consente di scaricare un PDF unico per sessione, ispirato al MOD 107/N: include i punti attualmente configurati anche quando non campionati e i punti disattivati già campionati. I controlli negativi sono riportati sopra le date di lettura; i punti con asterisco nel codice sono esclusi perché destinati al MOD 107/P, non ancora gestito.
 - In amministrazione, `Template PDF produzione` permette di generare un modello vuoto con numero e data di revisione. Ogni numero è univoco e il PDF viene conservato nel database: le successive modifiche ai punti non alterano le revisioni archiviate. Le revisioni dei modelli vuoti non vengono automaticamente assegnate ai PDF delle sessioni. Per attivare la funzione eseguire le migrazioni (`php artisan migrate`).
 - L'archivio operatori permette di scaricare un PDF per registrazione, anche storica, ispirato al MOD 107/I. Comprende i punti attivi del reparto e quelli disattivati già campionati.
+- L'archivio Acque permette di scaricare il MOD 114/A per singola sezione salvata, anche storica. Il PDF originale Rev. 5 del 26.09.2022 e conservato in `resources/pdf/mod-114a-rev5.pdf`: FPDI lo importa senza ricostruirlo e sovrappone i dati tramite coordinate X,Y in punti. Ogni pagina contiene fino a dieci punti registrati, inclusi quelli successivamente disattivati; intestazione e dati della sezione si ripetono nelle pagine successive.
 - In amministrazione, `Template PDF operatori` genera e archivia revisioni indipendenti del modello vuoto con i nove punti fissi del riferimento. Le revisioni archiviate non vengono automaticamente assegnate ai PDF dei campionamenti, che riportano Rev. 1 del 30.03.2018.
 - Seeder iniziale con sezioni e punti principali derivati dal legacy.
 
@@ -49,6 +50,15 @@ Per ogni punto l'admin puo impostare limiti di allerta e azione come testo facol
 Per i punti Acque l'admin puo indicare il locale e selezionare Aspetto, pH, R2A, Coliformi, Pseudomonas ed Enterococchi. Le analisi sono tutte selezionate per i nuovi punti e per quelli preesistenti senza configurazione; e possibile deselezionarle anche tutte. L'operatore vede solo le analisi abilitate: il risultato UFC/ml e calcolato dividendo per 100 le UFC/piastra per R2A o le UFC confermate per le altre analisi. Le date di fine incubazione sono registrate per punto e analisi. I risultati storici UFC/100 ml rimangono separati.
 
 Nell'intestazione della sessione Acque si impostano i lotti di membrana e sterilizzazione e i lotti e le scadenze dei quattro terreni. Questi dati sono condivisi tra le sezioni; gli altri dati della scheda di campionamento rimangono specifici della sezione.
+
+### Corrispondenze PDF Acque (MOD 114/A)
+
+- Stabilimento, data/ora, membrana, sterilizzazione, campionatore, eventuale firma di campionamento, lotti/scadenze dei terreni, incubatori, date e firme di incubazione provengono dai campi omonimi della sezione salvata.
+- La tabella riporta il codice del punto (o il titolo se manca il codice), UFC/piastra, UFC confermate, pH e le crocette per Aspetto/Risultato finale. Le analisi storiche restano visibili anche se successivamente disabilitate.
+- Aerobi UFC/ml usa il risultato R2A attuale, con ripiego sui campi storici `aerobic_cfu_per_ml` e `cfu_count`. Per le altre analisi, UFC/100 ml usa il valore storico se presente; altrimenti converte il valore attuale UFC/ml moltiplicandolo per 100.
+- Commento usa le note della sezione; Controllo Qualita usa l'operatore CQ indicato. Data usa la chiusura della sessione o, per i campionamenti senza sessione, la firma del responsabile ancora valida. I campi senza dati rimangono vuoti: il nome del campionatore non viene duplicato come firma.
+- Le date di fine incubazione specifiche per punto/analisi e le note dei singoli punti non hanno celle dedicate nel template e non vengono accorpate alle date o al commento di sezione. Non vengono calcolati automaticamente giudizi di conformita.
+- I testi si adattano allo spazio disponibile riducendo il carattere e andando a capo; se non entrano neppure alla dimensione minima, la generazione segnala un errore invece di tagliare dati o sovrapporli alle altre celle.
 
 Nella vista admin `Anagrafiche operatori` si possono aggiungere ed eliminare divise, operatori campionati e reparti. I nuovi reparti copiano punti e configurazione da un reparto scelto. Le voci gia utilizzate in registrazioni o intestazioni non possono essere eliminate.
 

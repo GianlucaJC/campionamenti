@@ -34,6 +34,8 @@ Route::middleware(['auth', 'role:admin,operatore'])->group(function () {
         ->name('monitoraggi.sessions.production-pdf');
     Route::get('/monitoraggi/checks/{check}/operator-pdf', [MonitoringController::class, 'downloadOperatorCheckPdf'])
         ->name('monitoraggi.checks.operator-pdf');
+    Route::get('/monitoraggi/checks/{check}/water-pdf', [MonitoringController::class, 'downloadWaterCheckPdf'])
+        ->name('monitoraggi.checks.water-pdf');
 });
 
 // Accessibile solo da operatore (inserimento campionamento)

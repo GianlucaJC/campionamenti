@@ -1496,6 +1496,7 @@
                                     <span class="hint">Salvato il: {{ optional($check->created_at)->format('d-m-Y H:i') ?: '-' }}</span>
                                     @if (! $check->trashed())
                                         <a class="archive-edit-button" href="{{ route('monitoraggi.index', array_filter(['view' => 'nuovo', 'env' => $currentEnvironment, 'sub' => $currentSubEnvironment, 'edit_check' => $check->id])) }}">Apri in modifica</a>
+                                        <a class="archive-edit-button archive-pdf-button" href="{{ route('monitoraggi.checks.water-pdf', $check) }}">Scarica PDF</a>
                                     @endif
 
                                     @include('monitoraggi.partials.archive-check-actions', ['check' => $check, 'showSectionName' => false])

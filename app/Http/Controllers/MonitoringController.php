@@ -15,6 +15,7 @@ use App\Models\SamplingUniform;
 use App\Models\User;
 use App\Services\OperatorPdf;
 use App\Services\ProductionPdf;
+use App\Services\WaterPdf;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -579,6 +580,21 @@ class MonitoringController extends Controller
             'operatorPdfRevisions' => $currentView === 'template-operatori'
                 ? DB::table('operator_pdf_revisions')->select('id', 'revision', 'revision_date', 'created_by_name', 'created_at')->orderByDesc('id')->get()
                 : collect(),
+        ]);
+    }
+
+    public function downloadWaterCheckPdf(MicrobiologicalCheck $check, WaterPdf $pdf): Response
+    {
+        $check->load(['section', 'pointResults.point', 'phaseStates']);
+        abort_unless($check->section?->environment === 'acque', 404);
+
+        $session = $check->sampling_session_id
+            ? SamplingSession::query()->where('environment', 'acque')->find($check->sampling_session_id)
+            : null;
+
+        return response($pdf->render($check, $session), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="monitoraggio-acque-'.$check->id.'.pdf"',
         ]);
     }
 

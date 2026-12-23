@@ -2018,6 +2018,53 @@ class SamplingSessionPhaseTest extends TestCase
             ->assertNotFound();
     }
 
+    public function test_water_pdf_download_is_available_in_the_archive_for_both_roles_and_historical_checks(): void
+    {
+        $operator = User::factory()->create(['role' => 'operatore']);
+        $admin = User::factory()->create(['role' => 'admin']);
+        $section = MonitoringSection::query()->create([
+            'code' => 'water-pdf', 'name' => 'Acqua PDF', 'environment' => 'acque', 'is_active' => true,
+        ]);
+        $point = $section->samplingPoints()->create(['title' => 'Punto PDF', 'sample_kind' => 'water']);
+        $check = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $section->id, 'sampled_on' => '2026-12-20',
+            'created_by_user_id' => $operator->id, 'operator_name' => 'Operatore PDF',
+        ]);
+        $check->pointResults()->create(['sampling_point_id' => $point->id, 'aerobic_plate_cfu' => 0]);
+        $url = route('monitoraggi.checks.water-pdf', $check);
+        $this->get($url)->assertRedirect(route('login'));
+
+        foreach ([$admin, $operator] as $user) {
+            $this->actingAs($user)->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque']))
+                ->assertOk()->assertSee($url, false);
+            $response = $this->get($url)->assertOk()
+                ->assertHeader('Content-Type', 'application/pdf')
+                ->assertHeader('Content-Disposition', 'attachment; filename="monitoraggio-acque-'.$check->id.'.pdf"');
+            $this->assertStringStartsWith('%PDF-', $response->getContent());
+        }
+
+        $session = SamplingSession::query()->create([
+            'id' => (string) Str::uuid(), 'environment' => 'acque',
+            'header' => ['sampled_on' => '2026-12-20'], 'created_by_user_id' => $operator->id,
+            'closed_at' => now(), 'closed_by_user_id' => $admin->id,
+        ]);
+        $check->update(['sampling_session_id' => $session->id]);
+        $this->get($url)->assertOk();
+
+        $otherSection = MonitoringSection::query()->create([
+            'code' => 'not-water-pdf', 'name' => 'Produzione PDF', 'environment' => 'produzione', 'is_active' => true,
+        ]);
+        $otherCheck = MicrobiologicalCheck::query()->create([
+            'monitoring_section_id' => $otherSection->id, 'sampled_on' => '2026-12-20',
+            'created_by_user_id' => $operator->id,
+        ]);
+        $this->get(route('monitoraggi.checks.water-pdf', $otherCheck))->assertNotFound();
+        $check->delete();
+        $this->get($url)->assertNotFound();
+        $this->get(route('monitoraggi.index', ['view' => 'archivio', 'env' => 'acque', 'status' => 'deleted']))
+            ->assertOk()->assertDontSee($url, false);
+    }
+
     public function test_admin_closes_and_reopens_phased_sections_with_audited_reason(): void
     {
         $operator = User::factory()->create(['role' => 'operatore']);
