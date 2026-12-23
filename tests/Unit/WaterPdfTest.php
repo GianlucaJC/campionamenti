@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use App\Models\MicrobiologicalCheck;
 use App\Models\MicrobiologicalCheckPhaseState;
 use App\Models\MicrobiologicalCheckPoint;
+use App\Models\MonitoringSection;
 use App\Models\SamplingPoint;
 use App\Models\SamplingSession;
 use App\Services\WaterPdf;
@@ -74,9 +75,27 @@ class WaterPdfTest extends TestCase
         $this->assertStringContainsString('754.80 264.68 m 757.60 261.88 l', $content);
     }
 
+    public function test_facility_is_derived_from_the_water_section_instead_of_the_saved_free_text(): void
+    {
+        foreach ([
+            'Acque PW S1' => 'S1',
+            'Acque PW S1b' => 'S1b',
+            'Acque PW S2 - S3 - S5' => 'S2-S3-S5',
+            'Acque PW S4' => 'S4',
+        ] as $sectionName => $facility) {
+            $check = $this->check(['facility_name' => 'Valore precedente']);
+            $check->section->name = $sectionName;
+            $content = $this->reader(app(WaterPdf::class)->render($check, null))->getPage(1)->getContentStream();
+
+            $this->assertStringContainsString('('.$facility.') Tj', $content);
+            $this->assertStringNotContainsString('(Valore precedente) Tj', $content);
+        }
+    }
+
     public function test_it_repeats_the_original_template_every_ten_results_in_point_order(): void
     {
         $check = $this->check();
+        $check->section->name = 'Acque PW S1b';
         $results = [];
         for ($number = 11; $number >= 1; $number--) {
             $results[] = $this->pointResult(sprintf('W%02d', $number), $number, ['aerobic_cfu_per_ml' => 17]);
@@ -96,6 +115,8 @@ class WaterPdfTest extends TestCase
         $this->assertStringNotContainsString('(Pag.', $first);
         $this->assertStringNotContainsString('(Pag.', $second);
         $this->assertStringContainsString('/TPL0 Do', $second);
+        $this->assertStringContainsString('(S1b) Tj', $first);
+        $this->assertStringContainsString('(S1b) Tj', $second);
     }
 
     public function test_an_empty_historical_check_has_no_invented_results_or_signatures(): void
@@ -120,6 +141,7 @@ class WaterPdfTest extends TestCase
     private function check(array $attributes = []): MicrobiologicalCheck
     {
         $check = new MicrobiologicalCheck(array_merge(['sampled_on' => '2026-12-20'], $attributes));
+        $check->setRelation('section', new MonitoringSection(['name' => 'Acque', 'environment' => 'acque']));
         $check->setRelation('pointResults', (new MicrobiologicalCheckPoint)->newCollection());
         $check->setRelation('phaseStates', (new MicrobiologicalCheckPhaseState)->newCollection());
 

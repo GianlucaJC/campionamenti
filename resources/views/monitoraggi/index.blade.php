@@ -1285,6 +1285,9 @@
                     <fieldset @disabled($samplingSessionHeaderLocked) style="display: contents;">
                             <div class="field"><label for="session_sampled_on">Data prelievo</label><input id="session_sampled_on" type="date" name="sampled_on" value="{{ old('sampled_on', data_get($sessionHeader, 'sampled_on', now()->toDateString())) }}" required></div>
                             <div class="field"><label for="session_incubation_started_on">Inizio incubazione</label><input id="session_incubation_started_on" type="date" name="incubation_started_on" value="{{ old('incubation_started_on', data_get($sessionHeader, 'incubation_started_on')) }}"></div>
+                            @if ($currentEnvironment === 'acque')
+                                <div class="field"><label for="session_incubation_finished_on">Fine incubazione</label><input id="session_incubation_finished_on" type="date" name="incubation_finished_on" value="{{ old('incubation_finished_on', data_get($sessionHeader, 'incubation_finished_on')) }}"></div>
+                            @endif
                             <div class="field"><label for="session_operator_name">Firma campionatore</label><input id="session_operator_name" type="text" name="operator_name" value="{{ old('operator_name', data_get($sessionHeader, 'operator_name', auth()->user()?->name)) }}" maxlength="120"></div>
                             <div class="field"><label for="session_cq_operator_name">Operatore CQ</label><input id="session_cq_operator_name" type="text" name="cq_operator_name" value="{{ old('cq_operator_name', data_get($sessionHeader, 'cq_operator_name')) }}" maxlength="120"></div>
                             @if ($currentEnvironment === 'acque')

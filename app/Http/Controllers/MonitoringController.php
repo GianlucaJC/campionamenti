@@ -32,7 +32,7 @@ use Illuminate\View\View;
 class MonitoringController extends Controller
 {
     private const WATER_SESSION_FIELDS = [
-        'sampled_on', 'incubation_started_on', 'operator_name', 'cq_operator_name',
+        'sampled_on', 'incubation_started_on', 'incubation_finished_on', 'operator_name', 'cq_operator_name',
         'membrane_lot', 'bottle_sterilization_lot',
         'r2a_agar_lot', 'r2a_agar_expires_on',
         'coliform_agar_lot', 'coliform_agar_expires_on',
@@ -1380,6 +1380,7 @@ class MonitoringController extends Controller
             'sampled_on' => ['required', 'date'],
             'sampled_time' => ['nullable', 'date_format:H:i'],
             'incubation_started_on' => ['nullable', 'date'],
+            'incubation_finished_on' => ['nullable', 'date'],
             'first_reading_on' => ['nullable', 'date'],
             'second_reading_on' => ['nullable', 'date'],
             'operator_name' => ['nullable', 'string', 'max:120'],
@@ -1745,6 +1746,7 @@ class MonitoringController extends Controller
             'sampled_on' => $data['sampled_on'],
             'sampled_time' => $data['sampled_time'] ?? null,
             'incubation_started_on' => $data['incubation_started_on'] ?? null,
+            'incubation_finished_on' => $data['incubation_finished_on'] ?? null,
             'operator_name' => $data['operator_name'] ?? null,
             'sampled_operator_id' => $data['sampled_operator_id'] ?? null,
             'operator_uniform' => $data['operator_uniform'] ?? null,

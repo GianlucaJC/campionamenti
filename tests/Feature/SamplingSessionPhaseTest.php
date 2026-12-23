@@ -61,6 +61,7 @@ class SamplingSessionPhaseTest extends TestCase
             '2026_12_17_000001_create_operator_pdf_revisions_table',
             '2026_12_21_000001_add_limits_to_sampling_points_table',
             '2026_12_21_000002_create_sampling_field_locks',
+            '2026_12_23_150242_add_incubation_finished_on_to_microbiological_checks_table',
         ] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
@@ -236,6 +237,7 @@ class SamplingSessionPhaseTest extends TestCase
                 'monitoring_section_id' => $section->id, 'sampling_session_id' => $session->id,
                 'sampled_on' => '2026-11-19', 'facility_name' => $code,
                 'incubation_started_signature' => 'Firma '.$code, 'r2a_incubator_code' => 'Inc '.$code,
+                'r2a_incubation_finished_on' => '2026-11-25',
             ]);
         }
 
@@ -246,17 +248,19 @@ class SamplingSessionPhaseTest extends TestCase
         foreach ([
             'membrane_lot', 'bottle_sterilization_lot', 'r2a_agar_lot', 'r2a_agar_expires_on',
             'coliform_agar_lot', 'coliform_agar_expires_on', 'pseudomonas_cn_lot', 'pseudomonas_cn_expires_on',
-            'slanetz_bartley_lot', 'slanetz_bartley_expires_on',
+            'slanetz_bartley_lot', 'slanetz_bartley_expires_on', 'incubation_finished_on',
         ] as $field) {
             $this->assertStringContainsString('name="'.$field.'"', $headerForm);
         }
         $this->assertStringNotContainsString('name="media_lot"', $headerForm);
         $this->assertStringNotContainsString('name="swab_lot"', $headerForm);
+        $this->assertMatchesRegularExpression('/id="session_incubation_started_on".*id="session_incubation_finished_on".*id="session_operator_name"/s', $headerForm);
         $response->assertSee("I dati condivisi si modificano nell'intestazione della sessione.", false);
 
         $header = [
             'sampling_session_id' => $session->id, 'environment' => 'acque',
             'sampled_on' => '2026-11-20', 'incubation_started_on' => '2026-11-21',
+            'incubation_finished_on' => '2026-11-26',
             'operator_name' => 'Operatore', 'cq_operator_name' => 'CQ',
             'membrane_lot' => 'M1', 'bottle_sterilization_lot' => 'S1',
             'r2a_agar_lot' => 'R1', 'r2a_agar_expires_on' => '2027-01-01',
@@ -276,6 +280,7 @@ class SamplingSessionPhaseTest extends TestCase
             $this->assertSame('water'.($index + 1), $check->facility_name);
             $this->assertSame('Firma water'.($index + 1), $check->incubation_started_signature);
             $this->assertSame('Inc water'.($index + 1), $check->r2a_incubator_code);
+            $this->assertSame('2026-11-25', $check->r2a_incubation_finished_on);
         }
         $this->assertSame('Dato precedente della sessione', $session->fresh()->header['facility_name']);
 
@@ -283,12 +288,14 @@ class SamplingSessionPhaseTest extends TestCase
         $this->patch(route('monitoraggi.checks.update', [$check->section, $check]), [
             'sampled_on' => '2026-11-20', 'facility_name' => 'Nuovo stabilimento',
             'incubation_started_signature' => 'Nuova firma', 'r2a_incubator_code' => 'Nuovo incubatore',
+            'incubation_finished_on' => '2030-01-01',
         ])->assertSessionHasNoErrors();
         $check->refresh();
         $this->assertSame('Nuovo stabilimento', $check->facility_name);
         $this->assertSame('Nuova firma', $check->incubation_started_signature);
         $this->assertSame('Nuovo incubatore', $check->r2a_incubator_code);
         $this->assertSame('R1', $check->r2a_agar_lot);
+        $this->assertSame('2026-11-26', $check->incubation_finished_on);
         $this->assertSame('water2', $checks[1]->fresh()->facility_name);
 
         $newSection = MonitoringSection::query()->create([
@@ -296,7 +303,8 @@ class SamplingSessionPhaseTest extends TestCase
         ]);
         $this->get(route('monitoraggi.index', [
             'view' => 'nuovo', 'env' => 'acque', 'session' => $session->id,
-        ]))->assertOk()->assertSee('value="R1"', false);
+        ]))->assertOk()->assertSee('value="R1"', false)
+            ->assertSee('id="session_incubation_finished_on" type="date" name="incubation_finished_on" value="2026-11-26"', false);
         $this->post(route('monitoraggi.checks.store', $newSection), [
             'sampling_session_id' => $session->id,
             'facility_name' => 'Terzo stabilimento',
@@ -308,11 +316,26 @@ class SamplingSessionPhaseTest extends TestCase
         $this->assertSame('10:30', $newCheck->sampled_time);
         $this->assertSame('Firma terza sezione', $newCheck->incubation_started_signature);
         $this->assertSame('R1', $newCheck->r2a_agar_lot);
+        $this->assertSame('2026-11-26', $newCheck->incubation_finished_on);
 
         $invalidHeader = array_merge($header, ['r2a_agar_expires_on' => 'not-a-date']);
         $this->put(route('monitoraggi.sessions.update', $session), $invalidHeader)
             ->assertSessionHasErrors('r2a_agar_expires_on');
         $this->assertSame('2027-01-01', $session->fresh()->header['r2a_agar_expires_on']);
+
+        $this->put(route('monitoraggi.sessions.update', $session), array_merge($header, [
+            'incubation_finished_on' => 'not-a-date',
+        ]))->assertSessionHasErrors('incubation_finished_on');
+        $this->assertSame('2026-11-26', $session->fresh()->header['incubation_finished_on']);
+        $this->assertSame('2026-11-26', $check->fresh()->incubation_finished_on);
+
+        $this->put(route('monitoraggi.sessions.update', $session), array_merge($header, [
+            'incubation_finished_on' => '',
+        ]))->assertSessionHasNoErrors();
+        $this->assertNull($session->fresh()->header['incubation_finished_on']);
+        foreach (array_merge($checks, [$newCheck]) as $savedCheck) {
+            $this->assertNull($savedCheck->fresh()->incubation_finished_on);
+        }
     }
 
     public function test_other_session_headers_keep_their_existing_lot_fields(): void
@@ -324,6 +347,7 @@ class SamplingSessionPhaseTest extends TestCase
         $response->assertSee('id="session_media_lot"', false)
             ->assertSee('id="session_swab_lot"', false)
             ->assertDontSee('id="session_product_batch"', false)
+            ->assertDontSee('id="session_incubation_finished_on"', false)
             ->assertDontSee('id="session_membrane_lot"', false);
     }
 
@@ -2143,12 +2167,17 @@ class SamplingSessionPhaseTest extends TestCase
         $this->patch(route('monitoraggi.checks.update', [$section, $check]), [])->assertSessionHasErrors('check');
         $this->post(route('monitoraggi.checks.store', $section), ['sampling_session_id' => $session->id, 'sampled_on' => '2026-09-29'])
             ->assertSessionHasErrors('check');
-        $header = ['sampling_session_id' => $session->id, 'environment' => 'acque', 'sampled_on' => '2026-09-29'];
+        $header = [
+            'sampling_session_id' => $session->id, 'environment' => 'acque',
+            'sampled_on' => '2026-09-29', 'incubation_finished_on' => '2026-10-04',
+        ];
         $this->put(route('monitoraggi.sessions.update', $session), $header)->assertSessionHasErrors('sampling_session_id');
+        $this->assertNull($check->fresh()->incubation_finished_on);
 
         $this->actingAs($admin)->post(route('monitoraggi.checks.reopen', $check), ['reopening_reason' => 'Verifica acqua'])
             ->assertSessionHasNoErrors();
         $this->actingAs($operator)->put(route('monitoraggi.sessions.update', $session), $header)->assertSessionHasNoErrors();
+        $this->assertSame('2026-10-04', $check->fresh()->incubation_finished_on);
     }
 
     public function test_session_closure_is_unique_atomic_and_blocks_every_section(): void

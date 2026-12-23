@@ -24,6 +24,7 @@ class MicrobiologicalCheck extends Model
         'sampled_on',
         'sampled_time',
         'incubation_started_on',
+        'incubation_finished_on',
         'first_reading_on',
         'second_reading_on',
         'operator_name',

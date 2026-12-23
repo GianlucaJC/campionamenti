@@ -32,6 +32,13 @@ class WaterPdf
 
         $responsible = $check->phaseStates->firstWhere('phase', 'responsible');
         $closedOn = $session?->closed_at ?? ($check->phaseIsSigned('responsible') ? $responsible?->signed_at : null);
+        $facility = match (preg_replace('/\s+/', '', mb_strtolower($check->section?->name ?? ''))) {
+            'acquepws1' => 'S1',
+            'acquepws1b' => 'S1b',
+            'acquepws2-s3-s5' => 'S2-S3-S5',
+            'acquepws4' => 'S4',
+            default => $check->facility_name,
+        };
 
         foreach ($rows as $results) {
             $pdf->AddPage('L', [$size['width'], $size['height']]);
@@ -40,7 +47,7 @@ class WaterPdf
             $pdf->SetFillColor(255);
             $pdf->Rect(625, 49, 48, 9.5, 'F');
 
-            $this->text($pdf, 82, 71, 70, 13, $check->facility_name);
+            $this->text($pdf, 82, 71, 70, 13, $facility);
             $this->text($pdf, 228, 71, 107, 13, trim($this->date($check->sampled_on).' '.substr((string) $check->sampled_time, 0, 5)));
             $this->text($pdf, 445, 71, 132, 13, $check->membrane_lot);
             $this->text($pdf, 678, 71, 133, 13, $check->bottle_sterilization_lot);

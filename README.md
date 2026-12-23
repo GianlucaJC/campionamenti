@@ -51,9 +51,12 @@ Per i punti Acque l'admin puo indicare il locale e selezionare Aspetto, pH, R2A,
 
 Nell'intestazione della sessione Acque si impostano i lotti di membrana e sterilizzazione e i lotti e le scadenze dei quattro terreni. Questi dati sono condivisi tra le sezioni; gli altri dati della scheda di campionamento rimangono specifici della sezione.
 
+Accanto a `Inizio incubazione`, l'intestazione Acque include anche `Fine incubazione`: la data e facoltativa, condivisa da tutte le sezioni e modificabile finche l'intestazione non viene bloccata. Viene salvata nell'intestazione della sessione e nel campo `incubation_finished_on` dei controlli, senza sostituire le date delle singole analisi o quelle riportate nel PDF. Per abilitare il campo eseguire `php artisan migrate`; i campionamenti esistenti mantengono il valore vuoto.
+
 ### Corrispondenze PDF Acque (MOD 114/A)
 
-- Stabilimento, data/ora, membrana, sterilizzazione, campionatore, eventuale firma di campionamento, lotti/scadenze dei terreni, incubatori, date e firme di incubazione provengono dai campi omonimi della sezione salvata.
+- Stabilimento viene ricavato dalla sezione: `Acque PW S1` → `S1`, `Acque PW S1b` → `S1b`, `Acque PW S2 - S3 - S5` → `S2-S3-S5`, `Acque PW S4` → `S4`. Per sezioni diverse viene mantenuto il valore di stabilimento salvato nel campionamento.
+- Data/ora, membrana, sterilizzazione, campionatore, eventuale firma di campionamento, lotti/scadenze dei terreni, incubatori, date e firme di incubazione provengono dai campi omonimi della sezione salvata.
 - La tabella riporta il codice del punto (o il titolo se manca il codice), UFC/piastra, UFC confermate, pH e le crocette per Aspetto/Risultato finale. Le analisi storiche restano visibili anche se successivamente disabilitate.
 - Aerobi UFC/ml usa il risultato R2A attuale, con ripiego sui campi storici `aerobic_cfu_per_ml` e `cfu_count`. Per le altre analisi, UFC/100 ml usa il valore storico se presente; altrimenti converte il valore attuale UFC/ml moltiplicandolo per 100.
 - Commento usa le note della sezione; Controllo Qualita usa l'operatore CQ indicato. Data usa la chiusura della sessione o, per i campionamenti senza sessione, la firma del responsabile ancora valida. I campi senza dati rimangono vuoti: il nome del campionatore non viene duplicato come firma.
