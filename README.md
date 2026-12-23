@@ -55,7 +55,7 @@ Accanto a `Inizio incubazione`, l'intestazione Acque include anche `Fine incubaz
 
 ### Corrispondenze PDF Acque (MOD 114/A)
 
-- Stabilimento viene ricavato dalla sezione: `Acque PW S1` → `S1`, `Acque PW S1b` → `S1b`, `Acque PW S2 - S3 - S5` → `S2-S3-S5`, `Acque PW S4` → `S4`. Per sezioni diverse viene mantenuto il valore di stabilimento salvato nel campionamento.
+- Stabilimento viene ricavato dalla sezione: `Acque PW S1` → `S1`, `Acque PW S1b` → `S1b`, `Acque PW S2 - S3 - S5` → `S2-S3-S5`, `Acque PW S4` → `S4`. Sono riconosciuti anche i nomi brevi senza prefisso (`S1`, `S1b`, `S2 - S3 - S5`, `S4`), ignorando maiuscole e spazi, inclusi quelli non separabili. Per sezioni diverse viene mantenuto il valore di stabilimento salvato nel campionamento.
 - Data/ora, membrana, sterilizzazione, campionatore, eventuale firma di campionamento, lotti/scadenze dei terreni, incubatori, date e firme di incubazione provengono dai campi omonimi della sezione salvata.
 - La tabella riporta il codice del punto (o il titolo se manca il codice), UFC/piastra, UFC confermate, pH e le crocette per Aspetto/Risultato finale. Le analisi storiche restano visibili anche se successivamente disabilitate.
 - Aerobi UFC/ml usa il risultato R2A attuale, con ripiego sui campi storici `aerobic_cfu_per_ml` e `cfu_count`. Per le altre analisi, UFC/100 ml usa il valore storico se presente; altrimenti converte il valore attuale UFC/ml moltiplicandolo per 100.

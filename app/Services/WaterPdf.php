@@ -32,11 +32,11 @@ class WaterPdf
 
         $responsible = $check->phaseStates->firstWhere('phase', 'responsible');
         $closedOn = $session?->closed_at ?? ($check->phaseIsSigned('responsible') ? $responsible?->signed_at : null);
-        $facility = match (preg_replace('/\s+/', '', mb_strtolower($check->section?->name ?? ''))) {
-            'acquepws1' => 'S1',
-            'acquepws1b' => 'S1b',
-            'acquepws2-s3-s5' => 'S2-S3-S5',
-            'acquepws4' => 'S4',
+        $facility = match (preg_replace('/[\s\p{Z}]+/u', '', mb_strtolower($check->section?->name ?? ''))) {
+            's1', 'acquepws1' => 'S1',
+            's1b', 'acquepws1b' => 'S1b',
+            's2-s3-s5', 'acquepws2-s3-s5' => 'S2-S3-S5',
+            's4', 'acquepws4' => 'S4',
             default => $check->facility_name,
         };
 

@@ -82,6 +82,12 @@ class WaterPdfTest extends TestCase
             'Acque PW S1b' => 'S1b',
             'Acque PW S2 - S3 - S5' => 'S2-S3-S5',
             'Acque PW S4' => 'S4',
+            'S1' => 'S1',
+            'S1b' => 'S1b',
+            'S2 - S3 - S5' => 'S2-S3-S5',
+            'S4' => 'S4',
+            "Acque\u{00A0}PW\u{00A0}S1" => 'S1',
+            "Acque PW S2\u{202F}-\u{202F}S3\u{202F}-\u{202F}S5" => 'S2-S3-S5',
         ] as $sectionName => $facility) {
             $check = $this->check(['facility_name' => 'Valore precedente']);
             $check->section->name = $sectionName;
